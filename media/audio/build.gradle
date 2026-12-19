@@ -1,0 +1,9 @@
+dependencies {
+    api project(':media:api')
+    implementation project(':media:concentus')
+    implementation 'org.jcraft:jorbis:0.0.17'
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+}
+test {
+    systemProperty 'ysm.test.builtinRoot', rootProject.file(providers.gradleProperty('builtinRoot').getOrElse('../YesSteveModel/src/main/resources/assets/ysm/builtin')).absolutePath
+}

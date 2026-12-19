@@ -1,0 +1,15 @@
+[{
+    "modid": "ysm_runtime",
+    "name": "Oh my ysm lib",
+    "version": "${version}",
+    "mcversion": "1.12.2",
+    "description": "Modular YSM runtime V2 with mandatory Java implementations, internal spm-core integration, and optional native acceleration (skinning, physics, FBX, tangents).",
+    "authorList": ["AndreaFrederica"],
+    "credits": "Includes spm-core (MIT License, Copyright (c) 2026 Marciken / Micaftic; independently reimplemented with reference to OhMyYSMLib V1). See NOTICE.md and licenses/ for full third-party notices.",
+    "url": "https://github.com/AndreaFrederica/OhMyYesSteveModel",
+    "updateJSON": "",
+    "logoFile": "oh-my-ysm-lib.png",
+    "modProperties": {
+        "license": "Apache-2.0 (code); proprietary icons, see LICENSE-ARTWORK.md; bundled spm-core under MIT"
+    }
+}]

@@ -1,0 +1,8 @@
+.pixi/
+subprojects/.wraplock
+build*/
+subprojects/*/
+!subprojects/packagefiles/
+
+.cache/
+__pycache__/

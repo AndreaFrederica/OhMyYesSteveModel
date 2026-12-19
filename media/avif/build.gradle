@@ -1,0 +1,10 @@
+dependencies {
+    api project(':media:api')
+    implementation 'com.dylibso.chicory:runtime:1.7.5'
+    implementation 'com.dylibso.chicory:compiler:1.7.5'
+    implementation 'com.dylibso.chicory:wasi:1.7.5'
+}
+test {
+    maxHeapSize = '2g'
+    systemProperty 'ysm.test.builtinRoot', rootProject.file(providers.gradleProperty('builtinRoot').getOrElse('../YesSteveModel/src/main/resources/assets/ysm/builtin')).absolutePath
+}

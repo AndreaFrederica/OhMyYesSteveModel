@@ -1,0 +1,4 @@
+dependencies {
+    api project(':render:bake')
+    api 'org.joml:joml:1.10.5'
+}

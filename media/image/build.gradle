@@ -1,0 +1,12 @@
+dependencies {
+    api project(':media:api')
+    api project(':scene:contracts')
+    implementation project(':media:codec')
+    implementation project(':media:avif')
+    implementation 'com.twelvemonkeys.imageio:imageio-webp:3.12.0'
+    implementation 'com.twelvemonkeys.imageio:imageio-bmp:3.12.0'
+}
+test {
+    systemProperty 'java.awt.headless', 'true'
+    systemProperty 'ysm.test.builtinRoot', rootProject.file(providers.gradleProperty('builtinRoot').getOrElse('../YesSteveModel/src/main/resources/assets/ysm/builtin')).absolutePath
+}

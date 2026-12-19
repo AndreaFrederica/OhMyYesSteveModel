@@ -1,0 +1,8 @@
+dependencies {
+    api project(':scene:contracts')
+    implementation 'com.google.code.gson:gson:2.10.1'
+    implementation 'org.graalvm.polyglot:polyglot:24.1.2'
+    // js-community is a POM, not a JAR. Give Shadow the two actual runtime artifacts.
+    runtimeOnly 'org.graalvm.js:js-language:24.1.2'
+    runtimeOnly 'org.graalvm.truffle:truffle-runtime:24.1.2'
+}

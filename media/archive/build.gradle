@@ -1,0 +1,7 @@
+dependencies {
+    api project(':media:api')
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+    implementation 'org.tukaani:xz:1.10'
+}
+dependencies { implementation files(rootProject.configurations.pinned) }
+compileJava.dependsOn rootProject.tasks.named('verifyCore')

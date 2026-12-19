@@ -1,0 +1,6 @@
+dependencies {
+    api project(':scene:contracts')
+    implementation project(':runtime-support')
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+}
+sourceSets.main.resources.exclude '**/mikktspace.wasm', '**/mikktspace.sha256'

@@ -1,0 +1,217 @@
+plugins {
+    id 'java-library'
+    id 'com.gradleup.shadow' version '9.4.1'
+}
+group = 'cc.sirrus.ysmlib'
+version = '2.0.0-dev'
+tasks.withType(JavaCompile).configureEach { options.release = 17 }
+def lockFile = file('gradle/spm-core.lock.json')
+def pin = new groovy.json.JsonSlurper().parse(lockFile)
+def mirror = providers.gradleProperty('spmMirror').orNull
+repositories {
+    exclusiveContent {
+        forRepository { maven {
+            url = uri(mirror ?: pin.repository)
+            metadataSources { artifact() }
+        } }
+        filter { includeGroup 'dev.spm.core' }
+    }
+    mavenCentral()
+}
+configurations { pinned { canBeConsumed = false; transitive = false } }
+dependencies {
+    pin.sha256.keySet().each { name -> pinned "dev.spm.core:${name}:${pin.version}" }
+    implementation files(configurations.pinned)
+    implementation 'com.google.code.gson:gson:2.10.1'
+    implementation 'io.airlift:aircompressor:0.27'
+}
+def expected = pin.sha256.collectEntries { name, hash -> [("${name}-${pin.version}.jar".toString()):hash] }
+def artifacts = configurations.pinned
+tasks.register('verifyCore') {
+    inputs.file lockFile
+    inputs.files artifacts
+    doLast {
+        def actual = artifacts.files.collectEntries { jar ->
+            [(jar.name):java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString()]
+        }
+        if (actual != expected) throw new GradleException('SPM artifact inventory or digest mismatch')
+        logger.lifecycle("Verified ${actual.size()} SPM jars")
+    }
+}
+compileJava.dependsOn verifyCore
+subprojects {
+    apply plugin: 'java-library'
+    group = rootProject.group
+    version = rootProject.version
+    repositories { mavenCentral() }
+    tasks.withType(JavaCompile).configureEach { options.release = 17 }
+}
+allprojects {
+    dependencies {
+        testImplementation platform('org.junit:junit-bom:5.11.4')
+        testImplementation 'org.junit.jupiter:junit-jupiter'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+    test { useJUnitPlatform() }
+}
+dependencies {
+    api project(':render:portable')
+    api project(':runtime-support')
+    implementation project(':formats:cpm')
+    implementation project(':formats:gltf')
+    implementation project(':formats:vrm')
+    implementation project(':formats:mesh')
+    implementation project(':formats:fbx')
+    api project(':formats:mmd')
+    api project(':formats:bvh')
+    implementation project(':scene:math')
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+}
+dependencies { testImplementation project(':physics:wasm') }
+dependencies {
+    api project(':media:api')
+    implementation project(':media:archive')
+    implementation project(':media:codec')
+    implementation project(':media:image')
+    implementation project(':media:audio')
+}
+
+// The only loader-specific code is a discovery marker. The library stays game-independent.
+sourceSets { forge112 }
+repositories { maven { url = 'https://maven.minecraftforge.net' } }
+dependencies { forge112CompileOnly 'net.minecraftforge:forge:1.12.2-14.23.5.2864:universal@jar' }
+processForge112Resources {
+    inputs.property 'version', project.version
+    filesMatching('mcmod.info') { expand(version: project.version) }
+}
+jar { archiveClassifier = 'thin' }
+shadowJar {
+    doLast {
+        new java.util.zip.ZipFile(archiveFile.get().asFile).withCloseable { jar ->
+            def official = jar.entries().find { it.name ==~ /(?i)(.*\/)?(lib)?ysm\.(dll|so|dylib)/ }
+            if (official) throw new GradleException("Unexpected official YSM binary: " + official.name)
+        }
+    }
+    archiveClassifier = 'mc1.12.2'
+    from sourceSets.forge112.output
+    from 'LICENSE'
+    from 'LICENSE-ARTWORK.md'
+    from 'NOTICE.md'
+    from('logo/Lib.png') { rename { 'oh-my-ysm-lib.png' } }
+    from(lockFile) { into 'META-INF/ysmlib' }
+    dependencies { exclude(dependency('org.joml:joml:.*')) }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    filesMatching('META-INF/services/**') { duplicatesStrategy = DuplicatesStrategy.INCLUDE }
+    mergeServiceFiles()
+    exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', '**/module-info.class'
+    // Rust exports Java_dev_spm_core_nativejni_* by name. Keep only this JNI ABI stable.
+    relocate('dev.spm.core', 'cc.sirrus.ysmlib.internal.spm') { exclude 'dev.spm.core.nativejni.**' }
+    ['com.google.gson', 'org.apache.commons', 'org.tukaani.xz', 'org.bouncycastle',
+     'io.airlift.compress', 'com.twelvemonkeys', 'com.dylibso.chicory', 'org.objectweb.asm',
+     'org.concentus', 'com.jcraft'].each { pkg -> relocate pkg, "cc.sirrus.ysmlib.internal.$pkg" }
+}
+assemble.dependsOn shadowJar
+tasks.register('stageHostRuntime', Sync) {
+    from tasks.named('shadowJar')
+    into layout.buildDirectory.dir('host-runtime')
+}
+
+// Exercise the actual distributable, not the unshaded Gradle implementation graph.
+configurations { distributionHost }
+dependencies {
+    distributionHost 'org.joml:joml:1.10.5'
+    distributionHost platform('org.junit:junit-bom:5.11.4')
+    distributionHost 'org.junit.jupiter:junit-jupiter'
+    distributionHost 'org.junit.platform:junit-platform-launcher'
+}
+tasks.register('distributionTest', Test) {
+    dependsOn testClasses, shadowJar
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = files(sourceSets.test.output, tasks.shadowJar.archiveFile, configurations.distributionHost)
+    include '**/HistoricalWireTest.class', '**/ArchiveDistributionTest.class'
+}
+check.dependsOn distributionTest
+
+
+// Separate sidecars: no model-controlled path and no extraction of an official YSM library.
+def acceleratorRoot = providers.gradleProperty('omysmAcceleratorRoot')
+def hostOS = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+def hostArch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
+def acceleratorPlatform = providers.gradleProperty('omysmAcceleratorPlatform').orElse(
+        (hostOS.startsWith('windows') ? 'windows' : hostOS.startsWith('mac') ? 'macos' : 'linux') +
+        (hostArch in ['arm64', 'aarch64'] ? '-arm64' : '-x64'))
+def stageAccelerators = tasks.register('stageAccelerators', Sync) {
+    into layout.buildDirectory.dir('host-accelerators')
+    def platform = acceleratorPlatform.get()
+    if (!(platform ==~ /(windows|linux|macos)-(x64|arm64)/)) throw new GradleException("Invalid accelerator platform")
+    def windows = platform.startsWith('windows-')
+    def extension = windows ? '.dll' : platform.startsWith('linux-') ? '.so' : '.dylib'
+    def root = file(acceleratorRoot.getOrElse('native/build'))
+    def inventory = [skinning:1, physics:6, fbx:1, tangents:1].collect { name, abi ->
+        def folder = new File(root, "${name}-dist/${platform}")
+        def binary = new File(folder, (windows ? '' : 'lib') + "ysmlib_${name}" + extension)
+        def manifest = new File(folder, 'provenance.json')
+        def sources = new File(folder, "${name}-sources.zip")
+        inputs.file(manifest)
+        inputs.file(binary)
+        inputs.file(sources)
+        from(binary) { into platform }
+        from(manifest) { into "provenance/${platform}/${name}" }
+        from(sources) { into "provenance/${platform}/${name}" }
+        [binary, manifest, sources, abi]
+    }
+    doFirst {
+        inventory.each { binary, manifest, sources, abi ->
+            def metadata = new groovy.json.JsonSlurper().parse(manifest)
+            def hash = java.security.MessageDigest.getInstance('SHA-256').digest(binary.bytes).encodeHex().toString()
+            if (metadata.platform != platform || metadata.abi != abi || metadata.files[binary.name] != hash)
+                throw new GradleException("Accelerator identity mismatch: ${binary.name}")
+            def sourceHash = java.security.MessageDigest.getInstance('SHA-256').digest(sources.bytes).encodeHex().toString()
+            if (metadata.files[sources.name] != sourceHash)
+                throw new GradleException("Accelerator source archive identity mismatch: ${sources.name}")
+        }
+    }
+}
+tasks.register('buildAccelerators', Exec) {
+    workingDir file('native')
+    commandLine 'pixi', 'run', 'package'
+}
+if (!acceleratorRoot.isPresent()) stageAccelerators.configure { dependsOn 'buildAccelerators' }
+def nativeDigests = tasks.register('generateNativeDigests') {
+        dependsOn stageAccelerators
+        def staged = layout.buildDirectory.dir('host-accelerators')
+        def output = layout.buildDirectory.dir('native-digests')
+        inputs.dir(staged)
+        inputs.property('platform', acceleratorPlatform)
+        outputs.dir(output)
+        doLast {
+            def target = acceleratorPlatform.get()
+            def binaries = fileTree(staged.get().dir(target)).matching {
+                include 'ysmlib_*.dll', 'libysmlib_*.so', 'libysmlib_*.dylib'
+            }.files
+            def dir = output.get().dir(target).asFile
+            dir.mkdirs()
+            binaries.each { binary ->
+                def hash = java.security.MessageDigest.getInstance('SHA-256').digest(binary.bytes).encodeHex().toString()
+                new File(dir, binary.name + '.sha256').setText(hash + '\n', 'US-ASCII')
+            }
+        }
+}
+tasks.named('shadowJar') {
+    dependsOn stageAccelerators, nativeDigests
+    from(stageAccelerators) { into 'META-INF/ysmlib/natives' }
+    from(nativeDigests) {
+        include "${acceleratorPlatform.get()}/*.sha256"
+        into 'META-INF/ysmlib/natives'
+    }
+}
+
+tasks.register('hostRuntimeDistribution', Zip) {
+    dependsOn tasks.named('stageHostRuntime'), stageAccelerators
+    archiveClassifier = "mc1.12.2-${acceleratorPlatform.get()}"
+    from(tasks.named('stageHostRuntime')) { into 'mods' }
+    from 'LICENSE', 'README.md'
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}

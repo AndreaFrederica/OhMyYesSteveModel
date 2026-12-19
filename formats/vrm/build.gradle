@@ -1,0 +1,6 @@
+dependencies {
+    api project(':scene:contracts')
+    implementation project(':formats:gltf')
+    implementation project(':scene:math')
+    implementation 'com.google.code.gson:gson:2.10.1'
+}

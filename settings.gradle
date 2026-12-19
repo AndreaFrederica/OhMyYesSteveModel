@@ -1,0 +1,25 @@
+pluginManagement { repositories { mavenCentral(); gradlePluginPortal() } }
+rootProject.name = 'omysmlib'
+include 'scene:contracts', 'scene:math', 'formats:mmd', 'formats:bvh'
+include 'physics:wasm'
+include ':media:api'
+include ':media:codec'
+include ':media:archive'
+include ':media:image'
+include ':media:audio'
+include ':media:concentus'
+include ':media:avif'
+
+include ':render:bake'
+include ':render:portable'
+
+include ':formats:cpm'
+
+include ':formats:gltf'
+
+include ':formats:vrm'
+
+include ':formats:mesh'
+
+include ':formats:fbx'
+include ':runtime-support'

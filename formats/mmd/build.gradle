@@ -1,0 +1,3 @@
+dependencies { api project(':scene:contracts') }
+dependencies { implementation project(':scene:math') }
+dependencies { testImplementation project(':physics:wasm') }
