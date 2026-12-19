@@ -2,6 +2,7 @@ package cc.sirrus.ysmlib.v2.storage;
 
 import dev.spm.core.api.CacheWire;
 import dev.spm.core.api.CancellationToken;
+import dev.spm.core.api.DecodeLimitException;
 import dev.spm.core.api.DecodePolicy;
 import dev.spm.core.api.ResourceBudget;
 import dev.spm.core.codec.CacheEnvelopeCodec;
@@ -53,7 +54,7 @@ public final class DerivedCache {
             if (header.classify(wire, version, CacheWire.CURRENT_SCHEMA_VERSION, fingerprint(source),
                     digest) != CacheWire.Verdict.REUSE) return Optional.empty();
             return Optional.of(payload);
-        } catch (IllegalArgumentException invalid) {
+        } catch (IllegalArgumentException | DecodeLimitException invalid) {
             // A damaged or obsolete derived object is a cache miss, never a load failure.
             return Optional.empty();
         }

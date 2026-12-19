@@ -146,8 +146,6 @@ class SyncAndCacheTest {
         var unrelated = Files.write(dir.resolve("keep.txt"), new byte[8]);
         try (var pin = budget.pin(model); var peer = budget.pin(model)) {
             Files.write(object, new byte[8]);
-            org.junit.jupiter.api.Assumptions.assumeTrue(Files.readAttributes(object,
-                    java.nio.file.attribute.BasicFileAttributes.class).fileKey() != null);
             budget.published(8);
             assertTrue(Files.exists(object));
             pin.close();

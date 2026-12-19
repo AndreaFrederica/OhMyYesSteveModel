@@ -211,7 +211,7 @@ public final class RemoteCacheBudget {
                         if (!match.matches()) continue;
                         BasicFileAttributes attrs;
                         try { attrs = attributes(file); } catch (IOException inaccessible) { continue; }
-                        if (attrs == null || attrs.fileKey() == null) continue;
+                        if (attrs == null) continue;
                         boolean staged = match.group(1) != null;
                         if (!staged) total = Math.addExact(total, attrs.size());
                         candidates.add(new ObjectFile(file, model, attrs.size(),
@@ -250,7 +250,7 @@ public final class RemoteCacheBudget {
                  var lock = channel.tryLock()) {
                 if (lock == null) return false;
                 var now = attributes(file.path);
-                if (now == null || !file.key.equals(now.fileKey()) || now.size() != file.bytes
+                if (now == null || !Objects.equals(file.key, now.fileKey()) || now.size() != file.bytes
                         || now.lastModifiedTime().toMillis() != file.modified) return false;
                 return Files.deleteIfExists(file.path);
             } catch (OverlappingFileLockException busy) { return false; }
