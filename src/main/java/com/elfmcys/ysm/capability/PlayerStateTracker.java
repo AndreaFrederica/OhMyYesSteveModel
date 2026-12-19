@@ -88,6 +88,15 @@ public class PlayerStateTracker extends HumanoidStateTracker<EntityPlayer> {
         return remoteFlying;
     }
 
+    public void copyProtocolStateFrom(PlayerStateTracker source) {
+        remoteFlying=source.remoteFlying;expLevel=source.expLevel;health=source.health;
+        maxHealth=source.maxHealth;foodLevel=source.foodLevel;
+        xxa=source.xxa;yya=source.yya;zza=source.zza;inShieldBlockCooldown=source.inShieldBlockCooldown;
+        effects.clear();effects.putAll(source.effects);
+        setHandItem(source.getHandItem(net.minecraft.util.EnumHand.MAIN_HAND),net.minecraft.util.EnumHand.MAIN_HAND);
+        setHandItem(source.getHandItem(net.minecraft.util.EnumHand.OFF_HAND),net.minecraft.util.EnumHand.OFF_HAND);
+    }
+
     public int expLevel() {
         return expLevel;
     }

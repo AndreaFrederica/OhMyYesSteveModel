@@ -4,11 +4,11 @@
 
 ## Q-02
 
-**Allocator 退出期规避措施的现实前提未闭合。** `NativeLibUtil.loadLibraryOnLifetimeThread` 为 mimalloc 保持 loader thread 存活；native `SystemAllocator` 注释说明避开 mimalloc TLS 生命周期，应用于部分 TLS/渲染状态。意图有直接注释证据，但没有在本图证据内找到当前 allocator 版本、线程退出顺序与可复现失效之间的完整链。
+**V2 accelerator 退出期的现实前提未闭合。** `NativeArtifacts` 负责 V2 accelerator 的提取和生命周期；当前没有官方 YSM native loader。仍需确认各 `ysmlib_*` sidecar 在短命 worker、TLS 析构和进程退出期间的关闭顺序，不能把 V2 accelerator 的 native 资源误当作官方 YSM runtime。
 
-- 待补事实：是否仍有必须规避的加载线程退出或 TLS 析构失败；需要给出触发条件，或明确接受的长期保留边界。
+- 待补事实：V2 sidecar 是否仍有必须规避的加载线程退出或 TLS 析构失败；需要给出触发条件，或明确接受的长期保留边界。
 - 当前判断：**Uncertain**，不能标成 Historical，更不能仅凭“看起来多余”删除。
-- 支点与成本：若前提被证实消失，可评估删除常驻 holder 或收敛 allocator 族；JNI 注册、调用期 owner 保活和跨线程对象关闭仍然必须存在。测试成本集中于加载线程退出、短命 worker、TLS 析构和进程退出，错误判断可能造成 native 崩溃。
+- 支点与成本：若前提被证实消失，可收敛 V2 sidecar 的关闭协调；JNI 注册、调用期 owner 保活和跨线程对象关闭仍然必须存在。测试成本集中于加载线程退出、短命 worker、TLS 析构和进程退出，错误判断可能造成 accelerator 崩溃。
 
 ## Q-03
 

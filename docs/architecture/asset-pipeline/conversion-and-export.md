@@ -55,21 +55,11 @@ Current export 复制已验证的 stored stream bytes，不重编码音频；重
 
 ## 历史输入的单向投影
 
-来源发现按完整 header 唯一路由：raw v1/v2 进入 Java raw archive adapter，带 BOM 的 v3 进入 `LegacyModelImporter.stage()`，其他 `.ysm` 明确拒绝。Java 在完成 v3 路由后把文件一次性读入有界 direct buffer；Native 的 `codec::ContainerReader` 从这个只读字节视图同步串接解密、dirty-zstd 还原、解压和 `container` 反序列化，`conversion` 再投影为公开的 C++ `ImportResult`。投影直接编码当前 `mixel.*` 消息；执行字段落在 `mixel.common.Program` 信封的 `source` 里（`ExpressionValue.program`、`InstructionKeyFrame.programs`、`AnimationReference.condition`、`Transition.condition`、`State.on_entry`/`on_exit`、`UserFunction.body`），写出的信封恒为 `format = 0` + `source`，与 Java 生产者逐字节一致；不维护第二套 legacy Proto，也不在 Java 侧做二次编译。JNI entry、descriptor 编码与 direct-buffer owner 仅位于 native library glue；legacy 模块本身不暴露 JNI。
+来源发现按完整 header 唯一路由：raw v1/v2 进入 Java raw archive adapter，带 BOM 的 v3 进入 V2 的 `SpmLegacyImportProvider`，其他 `.ysm` 明确拒绝。历史二进制 envelope、内层容器和字段解释由锁定的 `spm-core` Java codec 完成；Lib V2 将其结果投影到当前宿主 Mixel schema。该兼容路径不调用或加载官方 YSM native，也不再维护第二套历史二进制 decoder。
 
-Java 校验返回协议、Manifest 身份、payload 类型与顺序、图像元信息和音频 descriptor，然后按 payload 角色校验 `StringData`／`ModelData` 可解析（解析结果只用于校验，随后丢弃），把 blob 原样交给 `ModelFileWriter` 写出当前 staging，不重新解析或重编译其中的 `Program.source`；声音作为 direct `stream-N` 原样保存，并再次用当前媒体 profile 核对 descriptor 与 bytes。重开后复验 identity、逻辑 payload、执行字段内容、音频和存储描述，成功才交给 converted storage。识别后发生的格式、投影、校验或结果协议错误只使该 source 失败，不能回退为另一种格式。临时 native payload、response 和 staging 均由本次导入 owner 关闭或清理，历史 cache、session 和运行时管理对象不随 payload 进入新系统。
+V2 将解析后的模型元数据和资源按有界预算导入。OMYSM 校验投影的身份、payload 类型及资源引用，再由 `ModelFileWriter` 写入当前 staging；重开校验成功后才交给 converted storage。历史 projection 不能表达的宿主资产会留在本地兼容转换路径，远端原包发布只通过 V2 的历史资源策略。细节由 `HistoricalCatalogue` 与 `SpmLegacyImportProvider` 的实现共同定义。
 
-转换成功只证明当前容器内容闭包，不证明远端取得、Minecraft host adoption 或实际设备播放。历史世代、模型音频和端到端验证边界见[当前支持状态](../../status/support-and-verification.md)。
-
-### Legacy envelope 的输入契约
-
-在[调用方保障来源稳定](../../product-decisions/decisions/model-compatibility.md#bclegacy-source-stability-is-caller-owned)的契约下，Java 先按观察到的长度把已确认的 v3 文件完整读入 direct buffer；短读和文件访问失败在 Java 输入边缘分类，buffer 生命周期覆盖同步 JNI 调用。Native 仍独立检查源字节上限、header、summary、footer、格式 checksum 和内容预算，格式错误通过 `absl::Status` 终止。
-
-`ContainerReader` 不拥有文件或整份明文。它直接对输入字节计算 CityHash，并按 ChaCha chunk 保留解密、去混淆和 dirty-zstd 状态；小型反序列化读取由复用的明文 look-ahead buffer 聚合，大型 image/string 目标则由 zstd 直接写入调用方范围，避免额外 bulk copy。入口不创建线程或读写全局 importer 状态；上层线程池可并行执行独立导入。
-
-历史 decoder 读出并校验每个 `Image` 字段后立即按[图像处理的位置](#图像处理的位置)准备目标表示，不让 RGBA32 留存在完整 `LegacyModel` 中。模型纹理和 PBR 走无损用途；GUI、作者头像、icon 和预览图分别走对应的非纹理用途。RGBA32 与 PNG 都先恢复为像素再按当前平台策略编码，其中非 Android 也不会仅因历史输入已经是 PNG 就跳过策略；合法的 JPEG、WebP 和 AVIF 等既有压缩表示仍按表中的复用条件处理。`conversion` 只校验准备结果并转移压缩后的 bytes；同一历史图像被多处引用时复用首次准备结果，不恢复或长期保留原始 RGBA32。
-
-历史声音在 native decoder 内完成单 logical stream、页序、CRC/EOS、identification packet、Opus packet duration、pre-skip、非零 granule 起点和尾裁剪检查；已支持但损坏的 Ogg 使 source 失败，只有历史 consumer 始终无法解释的 unknown bytes 才按兼容裁决静默省略。Projector 输出精确 encoding、channels、播放 sample rate 与裁剪后 frame 数；Java 仍以当前 profile 独立核对 descriptor 和原始 bytes，不把 native projector 的结构自洽当作 current admission。
+V2 自有的 JNI 加速器仅用于其明确提供的能力；CPU 格式解析器和历史 wire codec 属于 `spm-core` Java 实现。宿主 GL、纹理上传、Forge 资源发布和 staging 生命周期仍由 1.12 适配层负责。见 [V2 JNI 与宿主内存](../native-runtime/jni-and-memory.md)。
 
 ## 发布与失败
 

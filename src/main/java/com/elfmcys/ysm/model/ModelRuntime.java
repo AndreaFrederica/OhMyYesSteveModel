@@ -1,5 +1,7 @@
 package com.elfmcys.ysm.model;
 
+import com.elfmcys.ysm.util.ModelRuntimeBootstrap;
+
 /** Lifecycle bridge between Forge common setup and the process model-system owner. */
 public final class ModelRuntime {
     private static ModelSystem system;
@@ -26,6 +28,11 @@ public final class ModelRuntime {
             } catch (RuntimeException closeError) {
                 error.addSuppressed(closeError);
             }
+            try {
+                ModelRuntimeBootstrap.close();
+            } catch (RuntimeException closeError) {
+                error.addSuppressed(closeError);
+            }
             throw error;
         }
     }
@@ -40,8 +47,27 @@ public final class ModelRuntime {
     public static synchronized void close() {
         var current = system;
         system = null;
-        if (current != null) {
-            current.close();
+        RuntimeException failure = null;
+        try {
+            if (current != null) {
+                current.close();
+            }
+        } catch (RuntimeException error) {
+            failure = error;
+        } finally {
+            // ModelSystem owns catalog/storage resources; YsmRuntime owns the
+            // shared V2 providers and their native worlds/sessions.  Keep the
+            // two lifetimes ordered and close the V2 runtime even when a host
+            // resource reports a shutdown failure.
+            try {
+                ModelRuntimeBootstrap.close();
+            } catch (RuntimeException error) {
+                if (failure == null) failure = error;
+                else failure.addSuppressed(error);
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 }

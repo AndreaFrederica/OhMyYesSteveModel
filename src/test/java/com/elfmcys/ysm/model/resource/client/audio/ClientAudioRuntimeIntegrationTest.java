@@ -19,7 +19,6 @@ import com.elfmcys.ysm.model.resource.client.remote.RemoteChunkFetcher;
 import com.elfmcys.ysm.model.resource.client.remote.RemoteModelContent;
 import com.elfmcys.ysm.model.resource.client.remote.RemoteModelStore;
 import com.elfmcys.ysm.model.storage.ManagedContainer;
-import com.elfmcys.ysm.testutil.NativeLibraryExtension;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -39,8 +38,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -51,8 +48,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@EnabledIfEnvironmentVariable(named = "YSM_NATIVE_PATH", matches = ".+")
-@ExtendWith(NativeLibraryExtension.class)
 class ClientAudioRuntimeIntegrationTest {
     @TempDir
     Path temp;

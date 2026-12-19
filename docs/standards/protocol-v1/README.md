@@ -1,6 +1,6 @@
 # 当前网络协议
 
-当前应用与 Forge transport version 均为 `0.3.0-unstable`。全部消息使用统一的 `ysm.network` Proto package；入口为 [model session](proto/network/model_session.proto)、[common](proto/network/common.proto)、[player state](proto/network/player_state.proto)、[control](proto/network/control.proto) 与 [Minecraft state](proto/network/minecraft_state.proto)。Proto package 不替代 transport version。当前或对端 transport qualifier 大小写不敏感地包含 `unstable`、`dev` 或 `snapshot` 时，兼容判断要求两个完整原始版本字符串严格相等；两侧均不含这些标记时才委托 protocol 的稳定版策略，当前该策略仍为 exact。
+当前应用与 Forge transport version 均为 `0.4.0-unstable`。全部消息使用统一的 `ysm.network` Proto package；入口为 [model session](proto/network/model_session.proto)、[common](proto/network/common.proto)、[player state](proto/network/player_state.proto)、[control](proto/network/control.proto) 与 [Minecraft state](proto/network/minecraft_state.proto)。Proto package 不替代 transport version。当前或对端 transport qualifier 大小写不敏感地包含 `unstable`、`dev` 或 `snapshot` 时，兼容判断要求两个完整原始版本字符串严格相等；两侧均不含这些标记时才委托 protocol 的稳定版策略，当前该策略仍为 exact。
 
 协议尚未冻结；client 与 server 必须来自同步构建。实现只保留当前 reader/writer，不协商、探测、双读或兼容 `0.2.0-unstable` wire。
 
@@ -120,6 +120,8 @@ Model-session publication 与 client 发起的 model distribution 各自拥有 c
 接收端限制为每个 publication 至多 65,536 packets、128 MiB decoded Proto；catalog/grant 各至多 16,384 records，pack/default-animation 各至多 4,096 records。单个 packet 仍受 1 MiB Proto 与 frame `< 30 KiB` 限制。
 
 Full 必须用 `FULL` 显式覆盖 catalog、grants、pack presentation、default animation 四个 collection，包括空 collection。Delta 只允许 `CLEAR`、`REMOVE`、`ADD`：`ADD`/`REMOVE` payload 必须非空，`REMOVE` 只携带自然 key，`CLEAR` 无 payload。Collection 顺序固定为 catalog、grants、pack、default animation；delta op 顺序固定为 `CLEAR`、`REMOVE`、`ADD`。同一 collection/op 的 packets 必须连续，key 在 packet 内及跨连续 packet 按 hash unsigned bytes 或 normalized UTF-8 bytes 严格递增，任何重复或冲突都拒绝。Grant operation 每个 producer packet 只携带一个 32-byte `ModelId`，因此保持未压缩 simple frame；其他 collection packet 可使用物理 frame 压缩。
+
+ID 9 的 model_id 分支必须携带当前服务端发布的 32 字节 container_id。客户端可复用同模型的本地重打包文件，发包时仍使用发布身份。内置默认模型使用 intrinsic_default，container_id 留空。服务端核对连接、入队时的 publication revision 和当前发布的模型与容器对应关系，过期请求不改变现有选择。
 
 Collection publication 不包含、等待、提交或协调 selection。Selection 继续只由既有 ID 17 `PlayerStateUpdate.model` / `ModelSelectionState` 同步；ID 9/10 只处理选择请求及 disposition，不是第二条同步 authority。
 

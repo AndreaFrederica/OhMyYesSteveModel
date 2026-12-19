@@ -21,11 +21,7 @@ public final class ModelSelectionService {
         }
         var view = model.view();
         var configured = ServerConfig.DEFAULT_MODEL_TEXTURE;
-        var requested = view.getPlayer().getTextureNames().contains(configured)
-                ? configured : view.getMetadata().getSettings().defaultTexture().orElse("");
-        var texture = view.getPlayer().getTextureNames().contains(requested)
-                ? requested : view.getPlayer().getTextureNames().stream()
-                .sorted().findFirst().orElse("");
+        var texture = view.playerVariantOrDefault(configured);
         capability.setModelAndTexture(model.representation().modelId(), texture);
         return true;
     }
@@ -36,15 +32,12 @@ public final class ModelSelectionService {
         var model = snapshot.models().values().stream()
                 .filter(handle -> handle.location().rootKind() == CatalogRootKind.BUILTIN
                         && handle.location().path().value().equals("default"))
+                .sorted(java.util.Comparator.comparing(handle -> handle.location()))
                 .findFirst().orElse(null);
         if (model == null) {
             return false;
         }
-        var textures = model.view().getPlayer().getTextureNames();
-        var configured = model.view().getMetadata().getSettings().defaultTexture().orElse("");
-        var texture = textures.contains(requestedTexture) ? requestedTexture
-                : textures.contains(configured) ? configured
-                : textures.stream().sorted().findFirst().orElse("");
+        var texture = model.view().playerVariantOrDefault(requestedTexture);
         capability.clearIgnoreGrants();
         capability.setModelAndTexture(model.representation().modelId(), texture);
         return true;
@@ -56,7 +49,7 @@ public final class ModelSelectionService {
             return Optional.empty();
         }
         var model = snapshot.find(capability.getModelId()).orElse(null);
-        if (model == null || !model.view().getPlayer().getTextureNames()
+        if (model == null || !model.view().playerVariants()
                 .contains(capability.getSelectTexture())) {
             capability.clearIgnoreGrants();
             if (!selectDefault(capability, snapshot)) {

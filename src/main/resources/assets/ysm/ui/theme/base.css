@@ -1,0 +1,13 @@
+.surface { background: #e4181c22; }
+.panel { background: #dc20252d; }
+.card { background: #88252a34; }
+.tool { background: #882c323d; }
+.tool:hover { background: #b83f4756; }
+.active { background: #99e05252; }
+.active:hover { background: #cce05252; }
+.primary { background: #aa3b7dd8; }
+.primary:hover { background: #dd4b8ee8; }
+.title { color: #f4f6fa; }
+.muted { color: #aeb6c2; }
+#counter, #empty { color: #f0f0f0; }
+[hidden="true"] { visibility: hidden; }

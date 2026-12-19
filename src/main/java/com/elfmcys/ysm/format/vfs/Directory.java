@@ -11,6 +11,7 @@ import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Comparator;
@@ -43,6 +44,12 @@ public class Directory implements VirtualFileSystem, Closeable {
         if (!newPath.startsWith(this.dir)) {
             return null;
         }
+        try {
+            if (Files.exists(newPath, LinkOption.NOFOLLOW_LINKS) && !newPath.toRealPath().startsWith(this.dir.toRealPath()))
+                throw new IOException("Model resource escapes its root");
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
         return newPath;
     }
 
@@ -59,7 +66,7 @@ public class Directory implements VirtualFileSystem, Closeable {
     @Override
     public boolean hasFile(String fileName) {
         var file = prependPath(fileName);
-        return file != null && Files.isRegularFile(file);
+        return file != null && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS);
     }
 
     private NativeBuffer getBufferView(int size) {
@@ -78,11 +85,11 @@ public class Directory implements VirtualFileSystem, Closeable {
     @Override
     public @Nullable NativeBuffer getFile(String fileName) {
         var file = prependPath(fileName);
-        if (file == null || !Files.isRegularFile(file)) {
+        if (file == null || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
 
-        try (var channel = Files.newByteChannel(file, StandardOpenOption.READ)) {
+        try (var channel = Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
             var size = channel.size();
             if (size > Integer.MAX_VALUE) {
                 throw new IllegalArgumentException("File is too large: " + file);
@@ -118,7 +125,7 @@ public class Directory implements VirtualFileSystem, Closeable {
 
         try (var stream = Files.list(target)) {
             return stream
-                    .filter(child -> directories ? Files.isDirectory(child) : Files.isRegularFile(child))
+                    .filter(child -> directories ? Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS) : Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS))
                     .map(child -> child.getFileName().toString())
                     .sorted(Comparator.naturalOrder())
                     .toArray(String[]::new);

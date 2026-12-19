@@ -1,21 +1,16 @@
 package com.elfmcys.ysm.natives.legacy;
 
-import com.elfmcys.ysm.testutil.NativeLibraryExtension;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-@EnabledIfEnvironmentVariable(named = "YSM_NATIVE_PATH", matches = ".+")
-@ExtendWith(NativeLibraryExtension.class)
 class NativeLegacyIntegrationTest {
     @TempDir
     Path temp;
@@ -86,8 +81,8 @@ class NativeLegacyIntegrationTest {
     }
 
     private static void assertStatus(Path path, NativeLegacyStatus expected) {
-        var response = NativeLegacyImporter.invoke(path);
-        var failure = assertInstanceOf(NativeLegacyProtocol.Failure.class, response);
-        assertEquals(expected, failure.status());
+        var failure = assertThrows(LegacyModelImportException.class,
+                () -> new LegacyModelImporter().stage(path, path.getParent()));
+        assertEquals(expected.code(), failure.statusCode());
     }
 }

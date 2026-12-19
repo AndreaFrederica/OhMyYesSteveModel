@@ -2,6 +2,8 @@ package com.elfmcys.ysm.client.event;
 
 import com.elfmcys.ysm.YesSteveModel;
 import com.elfmcys.ysm.client.gui.ExtraPlayerConfigScreen;
+import com.elfmcys.ysm.client.gui.PlayerModelScreen;
+import com.elfmcys.ysm.client.gui.PlayerTextureScreen;
 import com.elfmcys.ysm.config.ExtraPlayerScreenConfig;
 import com.elfmcys.ysm.util.RenderUtil;
 import net.minecraft.client.Minecraft;
@@ -28,7 +30,8 @@ public class RenderExtraPlayerScreenEvent {
         if (player == null) {
             return;
         }
-        if (mc.currentScreen instanceof ExtraPlayerConfigScreen) {
+        if (mc.currentScreen instanceof ExtraPlayerConfigScreen || mc.currentScreen instanceof PlayerModelScreen
+                || mc.currentScreen instanceof PlayerTextureScreen) {
             return;
         }
 

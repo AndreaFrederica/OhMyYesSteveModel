@@ -144,6 +144,23 @@ class CatalogPublicationWireTest {
     }
 
     @Test
+    void deltaDoesNotRebaseOnAnEqualReplacementDuringAssembly() {
+        var expected = Map.of(ANIMATION, hash(90));
+        var receiver = new SessionCollectionPublication.Receiver(expected);
+        var entry = entry(1, 11, "first");
+        var before = completeFull(receiver, List.of(entry), Set.of(), expected);
+        var replacement = before.withCollections(before.grants(), before.packs(), before.defaultAnimations());
+        assertEquals(before, replacement);
+        assertPending(receiver.acceptDelta(grantDelta(2, 0, false, clear()), before));
+        var result = receiver.acceptDelta(grantDelta(2, 1, true, GrantCollectionOperation.newBuilder()
+                .setOpType(add()).addModelIds(ProtoBytes.wrap(entry.modelId())).build()), replacement);
+        assertEquals(SessionCollectionPublication.Status.BASELINE_DRIFT, result.status());
+        assertNull(result.publication());
+        assertEquals(SessionCollectionPublication.Status.DELTA,
+                receiver.acceptDelta(grantDelta(3, 0, true, clear()), replacement).status());
+    }
+
+    @Test
     void deltaAppliesAllFourCollectionsOnlyAfterExactCoverage() {
         var expected = Map.of(ANIMATION, hash(90));
         var receiver = new SessionCollectionPublication.Receiver(expected);

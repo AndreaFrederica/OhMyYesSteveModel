@@ -32,6 +32,7 @@ public final class ClientCatalogManager implements AutoCloseable {
     private volatile ClientCatalogSnapshot catalog;
     private volatile LocalCatalogState local;
     private boolean sessionPublished;
+    private boolean closed;
     private volatile Consumer<CatalogChange> listener = ignored -> { };
 
     public ClientCatalogManager(ReloadableModelCatalog owner) {
@@ -98,11 +99,11 @@ public final class ClientCatalogManager implements AutoCloseable {
     }
 
     public synchronized CatalogSnapshot beginRemote() {
+        ensureOpen();
         sessionPublished = true;
         var active = local.snapshot();
         var change = remoteStartTransition(catalog, local.snapshot());
-        catalog = change.current();
-        notifyListener(change);
+        commit(change.current());
         return active;
     }
 
@@ -119,41 +120,47 @@ public final class ClientCatalogManager implements AutoCloseable {
     }
 
     public synchronized void publishSession(ActivationSnapshot activation) {
-        var previous = catalog;
+        ensureOpen();
+        Objects.requireNonNull(activation, "activation");
         var failed = activation.failures().stream().map(value ->
                 new ClientFailedCatalogEntry(value.publication().modelId(),
                         value.publication().path(), value.publication().access(),
                         value.failure().message())).toList();
-        catalog = new ClientCatalogSnapshot(activation.readyCatalog()
-                .withIntrinsicDefaultFrom(local.snapshot()), failed);
+        commit(new ClientCatalogSnapshot(activation.readyCatalog()
+                .withIntrinsicDefaultFrom(local.snapshot()), failed));
         sessionPublished = true;
-        notifyListener(new CatalogChange(previous, catalog));
     }
 
     public synchronized void failRemote() {
-        var previous = catalog;
-        catalog = new ClientCatalogSnapshot(local.snapshot().intrinsicDefaultOnly());
+        ensureOpen();
+        commit(new ClientCatalogSnapshot(local.snapshot().intrinsicDefaultOnly()));
         sessionPublished = true;
-        notifyListener(new CatalogChange(previous, catalog));
     }
 
     public synchronized void endRemote() {
-        if (!sessionPublished) {
+        if (closed || !sessionPublished) {
             return;
         }
-        var previous = catalog;
         sessionPublished = false;
-        catalog = new ClientCatalogSnapshot(local.snapshot());
-        notifyListener(new CatalogChange(previous, catalog));
+        commit(new ClientCatalogSnapshot(local.snapshot()));
     }
 
     private synchronized void apply(CatalogTransition transition) {
+        if (closed) {
+            return;
+        }
         local = new LocalCatalogState(transition.currentIndex(), transition.current());
         if (!sessionPublished) {
-            var previous = catalog;
-            catalog = new ClientCatalogSnapshot(transition.current());
-            notifyListener(new CatalogChange(previous, catalog));
+            commit(new ClientCatalogSnapshot(transition.current()));
         }
+    }
+
+    /** Publish first, then release content absent from the successor. */
+    private void commit(ClientCatalogSnapshot next) {
+        var previous = catalog;
+        catalog = Objects.requireNonNull(next, "next");
+        notifyListener(new CatalogChange(previous, catalog));
+        previous.catalog().closeContentsReplacedBy(catalog.catalog(), local.snapshot());
     }
 
     private void notifyListener(CatalogChange change) {
@@ -166,8 +173,21 @@ public final class ClientCatalogManager implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
         subscription.close();
+        var previous = catalog;
+        catalog = ClientCatalogSnapshot.empty();
+        previous.catalog().closeContentsReplacedBy(catalog.catalog(), local.snapshot());
+    }
+
+    private void ensureOpen() {
+        if (closed) {
+            throw new IllegalStateException("Client catalog manager is closed");
+        }
     }
 
     public record LocalCatalogState(CatalogIndexSnapshot index, CatalogSnapshot snapshot) {

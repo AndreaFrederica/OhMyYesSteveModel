@@ -19,6 +19,7 @@ import com.elfmcys.ysm.proto.mixel.manifest.asset.Common;
 import com.elfmcys.ysm.proto.mixel.manifest.asset.PBRTextureSet;
 import com.elfmcys.ysm.proto.mixel.manifest.asset.RenderTarget;
 import com.elfmcys.ysm.proto.mixel.manifest.asset.RenderTargetKind;
+import com.elfmcys.ysm.proto.mixel.manifest.asset.SourceVariantActions;
 import com.elfmcys.ysm.proto.mixel.manifest.info.Info;
 import com.elfmcys.ysm.proto.mixel.manifest.info.License;
 import com.elfmcys.ysm.proto.mixel.manifest.info.Metadata;
@@ -91,6 +92,33 @@ class ModelFileViewTest {
                         "player",
                         RenderTargetKind.RENDER_TARGET_KIND_PLAYER,
                         false)).build()));
+    }
+
+    @Test
+    void spmSourceRequiresMatchingSchemaRestrictedPlayerAndFlatEntry() {
+        var valid = spmManifest("spm-source", false, "player", "model.ysm");
+        assertDoesNotThrow(() -> ModelFileView.validatePlayerRenderTarget(valid, ModelSchema.SPM_SOURCE));
+        assertThrows(IOException.class, () -> ModelFileView.validatePlayerRenderTarget(valid, ModelSchema.MC));
+        for (var invalid : java.util.List.of(
+                spmManifest("", false, "player", "model.ysm"),
+                spmManifest("spm-source", true, "player", "model.ysm"),
+                spmManifest("spm-source", false, "other", "model.ysm"),
+                spmManifest("spm-source", false, "player", "sub/model.ysm"),
+                spmManifest("spm-source", false, "player", ""))) {
+            assertThrows(IOException.class, () -> ModelFileView.validatePlayerRenderTarget(invalid, ModelSchema.SPM_SOURCE));
+        }
+    }
+
+    private static Manifest spmManifest(String origin, boolean free, String id, String entry) {
+        var info = Info.newBuilder().setMetadata(info().metadata())
+                .setSettings(Settings.newBuilder().setDefaultTexture("default").build())
+                .setProperties(Properties.newBuilder().setModelId(ByteBuffer.wrap(new byte[32]))
+                        .setOriginVer(origin).setFree(free).build());
+        var player = RenderTarget.newBuilder().setTargetId(id).setKind(RenderTargetKind.RENDER_TARGET_KIND_PLAYER)
+                .setBlobId(1).setSourceEntry(entry).setStats(ModelStats.newBuilder().build())
+                .setSettings(ModelSettings.newBuilder().build())
+                .addVariants(SourceVariantActions.newBuilder().setVariantKey("default").build());
+        return manifestBuilder().setInfo(info.build()).addRenderTargets(player.build()).build();
     }
 
     @Test

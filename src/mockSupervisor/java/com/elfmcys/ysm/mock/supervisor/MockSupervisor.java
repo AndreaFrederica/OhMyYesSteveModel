@@ -219,14 +219,14 @@ public final class MockSupervisor {
             Path projectRoot, Path evidenceRoot, String javaRevision,
             int implementationRevision, Path taskRoot, Path javaExecutable,
             List<Path> clientEntries, List<Path> serverEntries,
-            Path clientOutput, Path serverOutput, Path nativeLibrary, String mode)
+            Path clientOutput, Path serverOutput, Path runtimeLibrary, String mode)
             throws Throwable {
         var scale = mode.equals("exact-100");
         var scenarioId = scale ? EXACT_100_SCENARIO_ID : SYSTEM_SCENARIO_ID;
         var taskName = scale ? "modelManagementMockExact100"
                 : "modelManagementMockSystem";
-        var nativeCandidate = NativeCandidateIdentity.load(taskRoot);
-        nativeCandidate.verifyRuntimeLibrary(nativeLibrary);
+        var runtimeCandidate = RuntimeCandidateIdentity.load(runtimeLibrary);
+        runtimeCandidate.verifyRuntimeLibrary(runtimeLibrary);
         var firstRoot = evidenceRoot.resolve("replay-1");
         var firstClient = EndpointPaths.create(firstRoot, "client");
         var firstServer = EndpointPaths.create(firstRoot, "server");
@@ -234,10 +234,10 @@ public final class MockSupervisor {
         var firstInput = firstRoot.resolve("input.json");
         var clientCommand = systemEndpointCommand(javaExecutable,
                 firstClient.launchJar(), CLIENT_MAIN, firstPort, firstClient, firstInput,
-                nativeLibrary, scenarioId, mode);
+                runtimeLibrary, scenarioId, mode);
         var serverCommand = systemEndpointCommand(javaExecutable,
                 firstServer.launchJar(), SERVER_MAIN, firstPort, firstServer, firstInput,
-                nativeLibrary, scenarioId, mode);
+                runtimeLibrary, scenarioId, mode);
         var clientManifest = classpathManifest("client",
                 "mockHostClientALegacyClasspath", clientEntries,
                 clientCommand, clientOutput, serverOutput);
@@ -260,7 +260,7 @@ public final class MockSupervisor {
         var metadata = new EvidenceRun.Metadata(
                 new EvidenceRun.Revisions(3, 3, 2, implementationRevision),
                 Map.of("docs", DOCS_REVISION, "java", javaRevision,
-                        "native", nativeCandidate.revision()),
+                        "spmCore", runtimeCandidate.revision()),
                 Map.ofEntries(
                         Map.entry("adapterInventory",
                                 "socket-byte-carrier,fixture-source,logical-host-callback"),
@@ -270,13 +270,13 @@ public final class MockSupervisor {
                         Map.entry("clientClasspathSha256", clientManifest.aggregateSha256()),
                         Map.entry("physicalSides", "client,dedicated-server"),
                         Map.entry("replayCount", "2"),
-                        Map.entry("nativeLibrarySha256",
-                                nativeCandidate.runtimeLibrarySha256()),
-                        Map.entry("nativeCandidateManifest",
-                                nativeCandidate.manifestPath()),
-                        Map.entry("nativeCandidateManifestSha256",
-                                nativeCandidate.manifestSha256()),
-                        Map.entry("nativeLibraryPath", normalize(nativeLibrary)),
+                        Map.entry("runtimeLibrarySha256",
+                                runtimeCandidate.runtimeLibrarySha256()),
+                        Map.entry("runtimeCandidateManifest",
+                                runtimeCandidate.manifestPath()),
+                        Map.entry("runtimeCandidateManifestSha256",
+                                runtimeCandidate.manifestSha256()),
+                        Map.entry("runtimeLibraryPath", normalize(runtimeLibrary)),
                         Map.entry("serverClasspathSha256", serverManifest.aggregateSha256()),
                         Map.entry("scenarioMode", mode),
                         Map.entry("task", taskName)),
@@ -293,9 +293,9 @@ public final class MockSupervisor {
             require(historical.reviewedArtifacts() == 7 && historical.i02Adopted(),
                     "Historical disposition did not preserve the current adopted baseline");
             first = runSystemPositive(javaExecutable, clientEntries, serverEntries,
-                    firstRoot, firstPort, nativeLibrary, scenarioId, mode);
+                    firstRoot, firstPort, runtimeLibrary, scenarioId, mode);
             second = runSystemPositive(javaExecutable, clientEntries, serverEntries,
-                    evidenceRoot.resolve("replay-2"), freePort(), nativeLibrary,
+                    evidenceRoot.resolve("replay-2"), freePort(), runtimeLibrary,
                     scenarioId, mode);
         } catch (Throwable failure) {
             writeSystemLaunchFailure(evidenceRoot, failure);
@@ -387,7 +387,7 @@ public final class MockSupervisor {
 
     private static SystemRun runSystemPositive(
             Path javaExecutable, List<Path> clientEntries, List<Path> serverEntries,
-            Path replayRoot, int port, Path nativeLibrary, String scenarioId,
+            Path replayRoot, int port, Path runtimeLibrary, String scenarioId,
             String mode) throws Exception {
         var client = EndpointPaths.create(replayRoot, "client");
         var server = EndpointPaths.create(replayRoot, "server");
@@ -411,7 +411,7 @@ public final class MockSupervisor {
         try {
             serverProcess = ProcessSupervisor.launchJava(javaExecutable,
                     ENDPOINT_JVM_ARGUMENTS, server.launchJar(), SERVER_MAIN,
-                    systemEndpointArguments(port, server, input, nativeLibrary,
+                    systemEndpointArguments(port, server, input, runtimeLibrary,
                             scenarioId, mode),
                     server.workingDirectory(),
                     Map.of(), server.stdout());
@@ -419,7 +419,7 @@ public final class MockSupervisor {
             serverChildren = childProcesses(serverProcess);
             clientProcess = ProcessSupervisor.launchJava(javaExecutable,
                     ENDPOINT_JVM_ARGUMENTS, client.launchJar(), CLIENT_MAIN,
-                    systemEndpointArguments(port, client, input, nativeLibrary,
+                    systemEndpointArguments(port, client, input, runtimeLibrary,
                             scenarioId, mode),
                     client.workingDirectory(),
                     Map.of(), client.stdout());
@@ -702,7 +702,7 @@ public final class MockSupervisor {
 
     private static List<String> systemEndpointCommand(
             Path javaExecutable, Path classpathJar, String mainClass, int port,
-            EndpointPaths paths, Path input, Path nativeLibrary, String scenarioId,
+            EndpointPaths paths, Path input, Path runtimeLibrary, String scenarioId,
             String mode) {
         var result = new ArrayList<String>();
         result.add(javaExecutable.toString());
@@ -711,18 +711,18 @@ public final class MockSupervisor {
         result.add("-cp");
         result.add(classpathJar.toString());
         result.add(mainClass);
-        result.addAll(systemEndpointArguments(port, paths, input, nativeLibrary,
+        result.addAll(systemEndpointArguments(port, paths, input, runtimeLibrary,
                 scenarioId, mode));
         return List.copyOf(result);
     }
 
     private static List<String> systemEndpointArguments(
-            int port, EndpointPaths paths, Path input, Path nativeLibrary,
+            int port, EndpointPaths paths, Path input, Path runtimeLibrary,
             String scenarioId, String mode) {
         return List.of(Integer.toString(port), paths.ready().toString(),
                 paths.exit().toString(), paths.events().toString(), scenarioId,
                 mode, paths.root().resolve("data").toString(), input.toString(),
-                nativeLibrary.toString());
+                runtimeLibrary.toString());
     }
 
     private static void writeSystemLaunchFailure(Path evidenceRoot, Throwable failure)

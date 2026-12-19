@@ -48,6 +48,40 @@ public final class RenderTargetView {
         return List.copyOf(values);
     }
 
+    public List<String> variantClips(String key) {
+        for (var variant : descriptor.variants()) {
+            if (variant.variantKey().equals(key)) return List.copyOf(variant.clips());
+        }
+        return List.of();
+    }
+
+    public boolean allowsClip(String key, String clip) {
+        return variantClips(key).contains(clip);
+    }
+
+    public List<String> variantKeys() {
+        var keys = new ArrayList<String>();
+        descriptor.variants().forEach(variant -> keys.add(variant.variantKey()));
+        return List.copyOf(keys);
+    }
+
+    public cc.sirrus.ysmlib.v2.ModelLibrary.Imported openModel(BooleanSupplier cancelled,
+            ChunkDataSource source, com.elfmcys.ysm.model.domain.Hash256 expected) throws IOException {
+        requireSchema(com.elfmcys.ysm.format.schema.model.ModelSchema.SPM_SOURCE);
+        var chunk = fileView.getAssetView().getChunkInfo("blob-" + descriptor.blobId());
+        if (chunk == null) throw new FileNotFoundException("Missing SPM source blob");
+        long length = chunk.encoding().isEmpty() ? chunk.size() : chunk.decodeSize();
+        com.elfmcys.ysm.model.catalog.SpmModelImporter.checkSize(length);
+        try (var data = fileView.readBlobPayload(cancelled, source, descriptor.blobId(),
+                com.elfmcys.ysm.buffer.BufferType.ARRAY)) {
+            if (data.size() != length) throw new IOException("SPM source size mismatch");
+            var bytes = new byte[data.size()];
+            data.nio().get(bytes);
+            return com.elfmcys.ysm.model.catalog.SpmModelImporter.restore(
+                    descriptor.sourceEntry(), bytes, expected, descriptor.variants(), cancelled);
+        }
+    }
+
     public Set<String> getTextureNames() {
         return textures.keySet();
     }
@@ -62,8 +96,31 @@ public final class RenderTargetView {
 
     public ModelData readDefinition(BooleanSupplier cancelled,
                                                         ChunkDataSource source) throws IOException {
+        requireSchema(com.elfmcys.ysm.format.schema.model.ModelSchema.MC);
         return fileView.readProtoBlob(cancelled, source, descriptor.blobId(),
                 ModelData::parseFrom);
+    }
+
+    public cc.sirrus.ysmlib.scene.ScenePackage readScenePackage(BooleanSupplier cancelled,
+            ChunkDataSource source, cc.sirrus.ysmlib.scene.io.ReadLimits limits) throws IOException {
+        requireSchema(com.elfmcys.ysm.format.schema.model.ModelSchema.GENERAL_MESH);
+        var chunk = fileView.getAssetView().getChunkInfo("blob-" + descriptor.blobId());
+        if (chunk == null) throw new FileNotFoundException("Missing scene package blob " + descriptor.blobId());
+        long logicalBytes = chunk.encoding().isEmpty() ? chunk.size() : chunk.decodeSize();
+        if (logicalBytes < 0 || logicalBytes > limits.maxBytes()) {
+            throw new IOException("Scene package blob exceeds byte limit");
+        }
+        try (var data = fileView.readBlobPayload(cancelled, source, descriptor.blobId(), com.elfmcys.ysm.buffer.BufferType.ARRAY)) {
+            if (data.size() > limits.maxBytes()) throw new IOException("Scene package blob exceeds byte limit");
+            byte[] bytes = new byte[data.size()];data.nio().get(bytes);
+            return cc.sirrus.ysmlib.YsmRuntime.scenes().readPackage(cc.sirrus.ysmlib.scene.ByteData.owned(bytes), limits);
+        }
+    }
+
+    private void requireSchema(com.elfmcys.ysm.format.schema.model.ModelSchema expected) throws IOException {
+        if (!fileView.getAssetView().getSchema().equals(expected.id())) {
+            throw new IOException("Render target definition requires " + expected.id());
+        }
     }
 
     public PBRImageSources textureSources(ChunkDataSource source, String textureName)

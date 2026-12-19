@@ -1,7 +1,13 @@
 package com.elfmcys.ysm.client.gui;
 
-import com.elfmcys.ysm.client.gui.button.Button;
-import com.elfmcys.ysm.client.gui.button.Checkbox;
+import com.cleanroommc.modularui.api.IMuiScreen;
+import com.cleanroommc.modularui.api.event.InputModifiers;
+import com.cleanroommc.modularui.screen.ModularPanel;
+import com.cleanroommc.modularui.screen.ModularScreen;
+import com.cleanroommc.modularui.screen.UISettings;
+import com.elfmcys.ysm.client.gui.button.UiIcon;
+import com.elfmcys.ysm.client.ui.pages.PanelDocument;
+import com.elfmcys.ysm.client.ui.pages.extra_player.ExtraPlayerPage;
 import com.elfmcys.ysm.config.Config;
 import com.elfmcys.ysm.config.ExtraPlayerScreenConfig;
 import com.elfmcys.ysm.util.RenderUtil;
@@ -15,14 +21,17 @@ import org.lwjgl.input.Keyboard;
 import java.io.IOException;
 import java.util.List;
 
-public class ExtraPlayerConfigScreen extends Screen {
+public class ExtraPlayerConfigScreen extends Screen implements IMuiScreen {
     private static final int RESET_KEY = Keyboard.KEY_R;
+    private final DockScreen screen = new DockScreen();
     private int posX;
     private int posY;
     private float scale;
     private float yawOffset;
-    private boolean isChangePos = false;
-    private boolean isChangeScale = false;
+    private boolean isChangePos;
+    private boolean isChangeScale;
+    private boolean isChangeYaw;
+    private int lastDragX;
     private int controlSize = 5;
     private int yawChangeButton = RIGHT_MOUSE_BUTTON;
 
@@ -36,29 +45,119 @@ public class ExtraPlayerConfigScreen extends Screen {
             this.controlSize = 16;
             this.yawChangeButton = LEFT_MOUSE_BUTTON;
         }
+        screen.getContext().setSettings(new UISettings());
+        screen.construct(this);
     }
 
     @Override
-    public void initGui() {
-        int yOffset = -30;
-        if (AndroidCompat.isAndroid()) {
-            String reset = I18n.format("controls.reset");
-            this.addButton(new Button(this.width / 2 - 50, this.height - 35, 100, 30, reset, button -> this.reset()));
-            yOffset = -60;
+    public @NotNull ModularScreen getScreen() {
+        return screen;
+    }
+
+    @Override
+    public void drawWorldBackground(int tint) {
+        handleDrawBackground(tint, super::drawWorldBackground);
+    }
+
+    private final class DockScreen extends ModularScreen {
+        private ExtraPlayerPage page;
+
+        DockScreen() {
+            super("ysm", new ModularPanel("omysm_extra_player").full());
         }
 
-        String name = I18n.format("gui.yes_steve_model.hide_or_show");
-        int nameWidth = this.fontRenderer.getStringWidth(name) + 24;
-        this.addButton(new Checkbox((this.width - nameWidth) / 2, this.height + yOffset, name, this.fontRenderer,
-                ExtraPlayerScreenConfig.DISABLE_PLAYER_RENDER,
-                b -> ExtraPlayerScreenConfig.DISABLE_PLAYER_RENDER = ((Checkbox) b).selected()));
+        @Override
+        public void onOpen() {
+            if (getDocument().getElementById("extra-player") == null) {
+                page = new ExtraPlayerPage(getDocument(), I18n::format, ExtraPlayerConfigScreen.this::dispatch);
+                UfPanelHost.install(this, ExtraPlayerPage.template(), PanelDocument.components(),
+                        "pages/extra_player/style.css");
+            }
+            page.layout(width, height);
+            refresh();
+        }
+
+        @Override
+        public void onResize(int width, int height) {
+            if (page != null && getDocument().getElementById("extra-player") != null) {
+                page.layout(width, height);
+            }
+            super.onResize(width, height);
+            refresh();
+        }
+
+        void refresh() {
+            if (page != null && getDocument().getElementById("extra-player") != null) {
+                page.refresh(ExtraPlayerScreenConfig.DISABLE_PLAYER_RENDER, posX, posY, scale, yawOffset);
+            }
+        }
+
+        @Override
+        public void drawScreen() {
+            var context = getContext();
+            drawOverlay(context.getPartialTicks());
+            super.drawScreen();
+            GlStateManager.disableLighting();
+            GlStateManager.color(1, 1, 1, 1);
+            int mx = context.getAbsMouseX(), my = context.getAbsMouseY();
+            UfPanelHost.drawToolIcon(this, mc, ExtraPlayerPage.Action.TOGGLE.key(),
+                    ExtraPlayerScreenConfig.DISABLE_PLAYER_RENDER ? UiIcon.CLOSE : UiIcon.CHECK, true, mx, my);
+            UfPanelHost.drawToolIcon(this, mc, ExtraPlayerPage.Action.RESET.key(), UiIcon.RESET, true, mx, my);
+            UfPanelHost.drawToolIcon(this, mc, ExtraPlayerPage.Action.DONE.key(), UiIcon.BACK, true, mx, my);
+        }
+
+        @Override
+        public boolean onMousePressed(int button, InputModifiers modifiers) {
+            int mx = getContext().getAbsMouseX(), my = getContext().getAbsMouseY();
+            if (UfPanelHost.contains(UfPanelHost.area(this, "dock"), mx, my)) {
+                return super.onMousePressed(button, modifiers);
+            }
+            if (beginDrag(mx, my, button)) {
+                return true;
+            }
+            return super.onMousePressed(button, modifiers);
+        }
+
+        @Override
+        public boolean onMouseDrag(int button, long elapsed, InputModifiers modifiers) {
+            int mx = getContext().getAbsMouseX(), my = getContext().getAbsMouseY();
+            if (updateDrag(mx, my, button)) {
+                refresh();
+                return true;
+            }
+            return super.onMouseDrag(button, elapsed, modifiers);
+        }
+
+        @Override
+        public boolean onMouseRelease(int button, InputModifiers modifiers) {
+            if (isChangePos || isChangeScale || isChangeYaw) {
+                isChangePos = false;
+                isChangeScale = false;
+                isChangeYaw = false;
+                return true;
+            }
+            return super.onMouseRelease(button, modifiers);
+        }
     }
 
-    @Override
-    public void drawScreen(int pMouseX, int pMouseY, float frameDeltaTime) {
+    private void dispatch(ExtraPlayerPage.Action action) {
+        switch (action) {
+            case TOGGLE -> {
+                ExtraPlayerScreenConfig.DISABLE_PLAYER_RENDER = !ExtraPlayerScreenConfig.DISABLE_PLAYER_RENDER;
+                screen.refresh();
+            }
+            case RESET -> {
+                reset();
+                screen.refresh();
+            }
+            case DONE -> mc.displayGuiScreen(null);
+        }
+    }
+
+    private void drawOverlay(float frameDeltaTime) {
         int startX = this.posX;
         int startY = this.posY;
-        int endX = (int) (startX + this.scale * 1);
+        int endX = (int) (startX + this.scale);
         int endY = (int) (startY + this.scale * 2);
 
         GlStateManager.pushMatrix();
@@ -78,75 +177,78 @@ public class ExtraPlayerConfigScreen extends Screen {
         this.drawHorizontalLine(startX, endX, endY, 0xffff0000);
 
         this.drawGradientRect(startX, startY, endX, endY, 0x4fffffff, 0x4fffffff);
-
-        this.drawGradientRect(startX - this.controlSize, startY - this.controlSize, startX + this.controlSize, startY + this.controlSize, 0xFF00FF9F, 0xFF00FF9F);
-        this.drawGradientRect(endX - this.controlSize, endY - this.controlSize, endX + this.controlSize, endY + this.controlSize, 0xFF00009F, 0xFF00009F);
+        this.drawGradientRect(startX - this.controlSize, startY - this.controlSize,
+                startX + this.controlSize, startY + this.controlSize, 0xFF00FF9F, 0xFF00FF9F);
+        this.drawGradientRect(endX - this.controlSize, endY - this.controlSize,
+                endX + this.controlSize, endY + this.controlSize, 0xFF00009F, 0xFF00009F);
 
         int y = 15;
         String component = I18n.format("gui.yes_steve_model.extra_player_render.tips");
         List<String> split = TextMeasureUtil.split(this.fontRenderer, component, 500);
-        for (String charSequence : split) {
-            int w = fontRenderer.getStringWidth(charSequence);
-            this.drawString(fontRenderer, charSequence, width - 15 - w, y, 0xFFFFFF);
+        for (String line : split) {
+            int w = fontRenderer.getStringWidth(line);
+            this.drawString(fontRenderer, line, width - 15 - w, y, 0xFFFFFF);
             y += 10;
         }
 
         GlStateManager.popMatrix();
 
         if (mc.player != null && !ExtraPlayerScreenConfig.DISABLE_PLAYER_RENDER) {
-            RenderUtil.renderExtraPlayerEntity(mc.player, this.posX, this.posY, this.scale, this.yawOffset, -500, frameDeltaTime);
+            RenderUtil.renderExtraPlayerEntity(mc.player, this.posX, this.posY,
+                    this.scale, this.yawOffset, -500, frameDeltaTime);
         }
-
-        super.drawScreen(pMouseX, pMouseY, frameDeltaTime);
     }
 
-    @Override
-    public void mouseClicked(int mouseX, int mouseY, int button) throws IOException {
+    private boolean beginDrag(int mouseX, int mouseY, int button) {
         boolean xIn = this.posX - this.controlSize < mouseX && mouseX < this.posX + this.controlSize;
         boolean yIn = this.posY - this.controlSize < mouseY && mouseY < this.posY + this.controlSize;
         if (button == LEFT_MOUSE_BUTTON && xIn && yIn) {
             this.isChangePos = true;
+            return true;
         }
-        int endX = (int) (this.posX + this.scale * 1);
+        int endX = (int) (this.posX + this.scale);
         int endY = (int) (this.posY + this.scale * 2);
         boolean xIn2 = endX - this.controlSize < mouseX && mouseX < endX + this.controlSize;
         boolean yIn2 = endY - this.controlSize < mouseY && mouseY < endY + this.controlSize;
         if (button == LEFT_MOUSE_BUTTON && xIn2 && yIn2) {
             this.isChangeScale = true;
+            return true;
         }
-        super.mouseClicked(mouseX, mouseY, button);
+        if (button == this.yawChangeButton) {
+            this.isChangeYaw = true;
+            this.lastDragX = mouseX;
+            return true;
+        }
+        return false;
     }
 
-    @Override
-    public void mouseReleased(int mouseX, int mouseY, int button) {
-        this.isChangePos = false;
-        this.isChangeScale = false;
-        super.mouseReleased(mouseX, mouseY, button);
-    }
-
-    @Override
-    public void mouseDragged(int mouseX, int mouseY, int button, int deltaX, int deltaY) {
+    private boolean updateDrag(int mouseX, int mouseY, int button) {
         if (isChangeScale) {
             double scale1 = mouseX - this.posX;
             double scale2 = (double) (mouseY - this.posY) / 2;
-            this.scale = (float) Math.min(scale1, scale2);
-            return;
+            this.scale = (float) Math.clamp(Math.min(scale1, scale2), 8, 360);
+            return true;
         }
         if (isChangePos) {
-            this.posX = mouseX;
-            this.posY = mouseY;
-            return;
+            this.posX = Math.max(0, mouseX);
+            this.posY = Math.max(0, mouseY);
+            return true;
         }
-        // 手机下是左键，桌面端是右键
-        if (button == this.yawChangeButton) {
+        if (isChangeYaw && button == this.yawChangeButton) {
+            int deltaX = mouseX - this.lastDragX;
+            this.lastDragX = mouseX;
             this.yawOffset += (float) (deltaX * 2);
+            return true;
         }
+        return false;
     }
 
     @Override
     public void keyTyped(char typedChar, int keyCode) throws IOException {
         if (keyCode == RESET_KEY && isAltKeyDown()) {
             this.reset();
+            screen.refresh();
+            return;
         }
         super.keyTyped(typedChar, keyCode);
     }
@@ -158,23 +260,23 @@ public class ExtraPlayerConfigScreen extends Screen {
         this.yawOffset = 5;
     }
 
-    @Override
-    public void onGuiClosed() {
+    private void persist() {
         ExtraPlayerScreenConfig.PLAYER_POS_X = this.posX;
         ExtraPlayerScreenConfig.PLAYER_POS_Y = this.posY;
         ExtraPlayerScreenConfig.PLAYER_SCALE = this.scale;
         ExtraPlayerScreenConfig.PLAYER_YAW_OFFSET = this.yawOffset;
         Config.save();
+    }
+
+    @Override
+    public void onGuiClosed() {
+        persist();
         super.onGuiClosed();
     }
 
     @Override
     public void onResize(@NotNull Minecraft mc, int width, int height) {
-        ExtraPlayerScreenConfig.PLAYER_POS_X = this.posX;
-        ExtraPlayerScreenConfig.PLAYER_POS_Y = this.posY;
-        ExtraPlayerScreenConfig.PLAYER_SCALE = this.scale;
-        ExtraPlayerScreenConfig.PLAYER_YAW_OFFSET = this.yawOffset;
-        Config.save();
+        persist();
         super.onResize(mc, width, height);
     }
 }

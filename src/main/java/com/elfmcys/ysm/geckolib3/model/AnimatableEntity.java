@@ -277,7 +277,7 @@ public abstract class AnimatableEntity<TEntity extends Entity> {
         return renderData;
     }
 
-    private AnimationEvent<AnimatableEntity<TEntity>> createAnimationEvent(float partialTicks, RenderContext context) {
+    protected final AnimationEvent<AnimatableEntity<TEntity>> createAnimationEvent(float partialTicks, RenderContext context) {
         final Entity entity = this.entity;
         final EntityLivingBase livingEntity = entity instanceof EntityLivingBase ? (EntityLivingBase) entity : null;
         int entityTickCount = this instanceof IPreviewEntity ? ClientTickEvent.getTickCount() : entity.ticksExisted;

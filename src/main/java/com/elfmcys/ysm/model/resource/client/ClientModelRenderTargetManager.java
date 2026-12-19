@@ -24,7 +24,7 @@ import com.elfmcys.ysm.model.resource.client.render.RenderTargetKey;
 import com.elfmcys.ysm.model.resource.client.render.RenderTargetLeaseOwnership;
 import com.elfmcys.ysm.model.storage.ManagedContainer;
 import com.elfmcys.ysm.proto.mixel.manifest.Manifest;
-import com.elfmcys.ysm.proto.mixel.manifest.asset.RenderTarget;
+import com.elfmcys.ysm.format.schema.model.ModelSchema;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -120,6 +120,7 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
     }
 
     public synchronized Object beginSession() {
+        if (closed) throw new IllegalStateException("Render-target manager is closed");
         if (sessionOwner != null) {
             throw new IllegalStateException("Client model session is already active");
         }
@@ -127,11 +128,14 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
         return sessionOwner;
     }
 
+    public synchronized void requireSession(Object owner) {
+        if (owner == null || sessionOwner != owner)
+            throw new IllegalStateException("Client model session is not current");
+    }
+
     public synchronized void bindRemoteFetcher(
             Object owner, RemoteChunkFetcher fetcher) {
-        if (sessionOwner != owner) {
-            throw new IllegalStateException("Client model session is not current");
-        }
+        requireSession(owner);
         sessionOwner.remoteFetcher = Objects.requireNonNull(fetcher, "fetcher");
     }
 
@@ -226,7 +230,7 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
 
     public void disconnect(Object owner) {
         synchronized (this) {
-            if (sessionOwner != owner) {
+            if (owner == null || sessionOwner != owner) {
                 throw new IllegalStateException("Client model epoch is not current");
             }
             sessionOwner = null;
@@ -281,21 +285,25 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
     }
 
     private CompletableFuture<ModelRenderTargetLoader.LoadResult> load(
-            BooleanSupplier cancelled, ResolvedResource resolved,
+            ModelRenderTargetCache.LoadCancellation cancelled, ResolvedResource resolved,
             RemoteChunkFetcher fetcher, Executor executor) {
         var entry = resolved.entry();
         var key = resolved.key();
         var content = contentStore.exact(entry.content());
         var startedAt = System.nanoTime();
         if (content instanceof RemoteModelContent remote) {
-            return remote.loadRenderTarget(
+            var ticket = remote.loadRenderTarget(
                     cancelled, key.targetId(), key.selectedTexture(), fetcher, executor,
                     prepared -> traceLoad(loader.load(cancelled, prepared, key, false,
                                     resourceFailures(entry.content(), entry)), startedAt,
                             entry.modelHash(), catalogs.displayPath(entry.modelHash()),
                             key.targetId(), key.selectedTexture(),
-                            entry.origin().name().toLowerCase(Locale.ROOT)))
-                    .handle((outcome, failure) -> {
+                            entry.origin().name().toLowerCase(Locale.ROOT)),
+                    outcome -> {
+                        if (outcome instanceof ModelRenderTargetLoader.LoadResult.Ready ready) ready.candidate().close();
+                    });
+            cancelled.cancelTicketOnRelease(ticket);
+            return ticket.handle((outcome, failure) -> {
                 if (failure != null) {
                     var cause = unwrap(failure);
                     if (cause instanceof Error fatal) throw fatal;
@@ -352,11 +360,14 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
         var startedAt = System.nanoTime();
         var defaultHandle = state.models().values().stream().filter(this::isDefault).findFirst()
                 .orElseThrow(() -> new IllegalStateException("Builtin default model was not found"));
-        var defaultLoads = defaultHandle.view().getRenderTargets().stream()
-                .flatMap(target -> target.getTextureNames().stream()
+        var view = defaultHandle.view();
+        var defaultLoads = view.getRenderTargets().stream()
+                .flatMap(target -> (view.schema() == ModelSchema.MC
+                        ? target.getTextureNames().stream()
+                        : java.util.stream.Stream.of(ModelManifestLookup.chooseTexture(view, target.id(), "")))
                         .map(texture -> loadDefaultTarget(defaultHandle, target.id(), texture)))
                 .toList();
-        return CompletableFuture.allOf(defaultLoads.toArray(CompletableFuture[]::new))
+        var initialization = CompletableFuture.allOf(defaultLoads.toArray(CompletableFuture[]::new))
                 .thenRun(() -> {
                     var loaded = defaultLoads.stream()
                             .map(CompletableFuture::join)
@@ -369,16 +380,34 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
                             "Finished builtin default model initialization targets={} elapsedMs={}",
                             loaded.size(), elapsed);
                 });
+        return initialization.whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                // A failed target must not strand the other successful
+                // builtin leases in RenderTargetLeaseOwnership.  allOf waits
+                // for every child, so every successful child is observable
+                // here even when a sibling failed first.
+                defaultLoads.forEach(load -> {
+                    if (!load.isDone() || load.isCancelled()
+                            || load.isCompletedExceptionally()) {
+                        return;
+                    }
+                    try {
+                        load.join().lease().cancelPending();
+                    } catch (Throwable cleanupFailure) {
+                        YesSteveModel.LOGGER.warn(
+                                "Failed to release builtin default target after initialization failure",
+                                cleanupFailure);
+                    }
+                });
+            }
+        });
     }
 
     private RequiredDefaultPublication requiredDefaultPublication(
             ManagedContainer handle, List<DefaultTargetLoad> loaded) {
         var selected = loaded.stream()
                 .filter(load -> load.targetId().equals(RenderTargetIds.PLAYER))
-                .filter(load -> load.texture().equals(resolveEffectiveKey(
-                        handle.representation().view().getManifest(),
-                        request(handle.representation().modelId(),
-                                load.targetId(), "")).selectedTexture()))
+                .filter(load -> load.texture().equals(handle.view().defaultPlayerVariant()))
                 .findFirst().orElseThrow(() -> new IllegalStateException(
                         "Builtin default model contains no player render target"));
         var animations = new LinkedHashMap<String, AnimationStore>();
@@ -407,7 +436,7 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
             ManagedContainer handle, String targetId, String texture) {
         var entry = catalogs.snapshot().find(handle.representation().modelId()).orElseThrow();
         var request = request(handle.representation().modelId(), targetId, texture);
-        var key = resolveEffectiveKey(handle.representation().view().getManifest(), request);
+        var key = resolveEffectiveKey(handle.representation().view(), request);
         var content = contentStore.exact(entry.content());
         var startedAt = System.nanoTime();
         var lease = renderTargets.getOrStartRequired(request, content, key,
@@ -557,7 +586,7 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
         var entry = catalogs.snapshot().find(request.modelId()).orElseThrow(() ->
                 new IllegalArgumentException("Unknown model id: " + request.modelId()));
         return new ResolvedResource(entry, resolveEffectiveKey(
-                entry.displayRepresentation().view().getManifest(), request));
+                entry.displayRepresentation().view(), request));
     }
 
     private boolean isCurrent(ModelFileIdentity identity, RenderTargetKey key,
@@ -572,7 +601,7 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
         }
         try {
             return key.equals(resolveEffectiveKey(
-                    entry.displayRepresentation().view().getManifest(), request));
+                    entry.displayRepresentation().view(), request));
         } catch (RuntimeException ignored) {
             return false;
         }
@@ -586,35 +615,19 @@ public final class ClientModelRenderTargetManager implements AutoCloseable {
     }
 
     public static RenderTargetKey resolveEffectiveKey(
-            Manifest manifest, ResourceRequest request) {
-        var target = ModelManifestLookup.target(manifest, request.targetId());
-        var requested = request.requestedTexture();
-        if (requested != null && !requested.isBlank()
-                && containsTexture(target, requested)) {
-            return new RenderTargetKey(request.targetId(), requested, request.bakeProfile());
-        }
-        var configured = manifest.info().settings().defaultTexture()
-                .orElse("");
-        if (!configured.isBlank() && containsTexture(target, configured)) {
-            return new RenderTargetKey(request.targetId(), configured,
-                    request.bakeProfile());
-        }
-        for (var texture : target.textures().object2ObjectEntrySet()) {
-            return new RenderTargetKey(request.targetId(), texture.getKey(),
-                    request.bakeProfile());
-        }
-        throw new IllegalArgumentException(
-                "Render target has no texture: " + request.targetId());
+            com.elfmcys.ysm.format.schema.model.ModelFileView view, ResourceRequest request) {
+        if (view.schema() == ModelSchema.MC)
+            return resolveEffectiveKey(view.getManifest(), request);
+        return new RenderTargetKey(request.targetId(),
+                ModelManifestLookup.chooseTexture(view, request.targetId(), request.requestedTexture()),
+                request.bakeProfile());
     }
 
-    private static boolean containsTexture(
-            RenderTarget target, String name) {
-        for (var texture : target.textures().object2ObjectEntrySet()) {
-            if (texture.getKey().equals(name)) {
-                return true;
-            }
-        }
-        return false;
+    public static RenderTargetKey resolveEffectiveKey(
+            Manifest manifest, ResourceRequest request) {
+        return new RenderTargetKey(request.targetId(),
+                ModelManifestLookup.textureOrDefault(manifest, request.targetId(), request.requestedTexture()),
+                request.bakeProfile());
     }
 
     private boolean isDefault(ManagedContainer handle) {

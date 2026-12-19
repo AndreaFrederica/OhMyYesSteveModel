@@ -4,17 +4,16 @@ import com.elfmcys.ysm.model.catalog.client.entry.ClientFailedCatalogEntry;
 import com.elfmcys.ysm.util.ModelIdUtil;
 import java.util.List;
 
-import com.elfmcys.ysm.util.TextMeasureUtil;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.util.text.TextFormatting;
 
 /** Disabled path-only card for a publication entry whose metadata did not activate. */
-public final class FailedCatalogModelButton extends Button {
+public final class FailedCatalogModelButton extends CatalogCardButton {
     private final ClientFailedCatalogEntry entry;
 
-    public FailedCatalogModelButton(int x, int y, ClientFailedCatalogEntry entry) {
-        super(x, y, 52, 90,
+    public FailedCatalogModelButton(int x, int y, int width, int height, ClientFailedCatalogEntry entry) {
+        super(x, y, width, height,
                 ModelIdUtil.getFileNameFromPath(entry.displayPath()),
                 ignored -> { });
         this.entry = entry;
@@ -29,13 +28,7 @@ public final class FailedCatalogModelButton extends Button {
         this.drawCenteredString(mc.fontRenderer,
                 "!", x + width / 2,
                 y + (height - 20) / 2, 0xFFE57373);
-        var lines = TextMeasureUtil.split(mc.fontRenderer, displayString, 45);
-        var y = this.y + height - (lines.size() > 1 ? 19 : 15);
-        for (var line : lines.stream().limit(2).toList()) {
-            this.drawCenteredString(mc.fontRenderer, line,
-                    x + width / 2, y, 0xFF9E9E9E);
-            y += 9;
-        }
+        finishCard(mc, false, false);
     }
 
     public void renderTooltip(GuiScreen screen, int mouseX, int mouseY) {

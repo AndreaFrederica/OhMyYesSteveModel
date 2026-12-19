@@ -1,0 +1,10 @@
+<mui:container xmlns:mui="urn:mui" xmlns:ysm="urn:ysm" id="info">
+    <mui:container id="panel" class="surface"/>
+    <mui:container id="authors-panel" class="panel"/>
+    <mui:container id="tips-panel" class="card"/>
+    <ysm:tool action="prev"/>
+    <ysm:tool action="next"/>
+    <ysm:action-button action="link_0"/>
+    <ysm:action-button action="link_1"/>
+    <ysm:tool action="back"/>
+</mui:container>

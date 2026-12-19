@@ -430,7 +430,7 @@ public final class ClientProbe {
                 return Map.of(
                         "batchClosed", true,
                         "hierarchy", hierarchy,
-                        "nativeImageDecode", true,
+                        "runtimeImageDecode", true,
                         "pageAsset", "remote-pack-cover",
                         "renderThread", RenderSystem.isOnRenderThread(),
                         "texturePublished", true,

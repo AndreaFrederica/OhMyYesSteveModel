@@ -4,7 +4,7 @@ import com.elfmcys.ysm.buffer.ArrayBuffer;
 import com.elfmcys.ysm.format.AssetLoadException;
 import com.elfmcys.ysm.format.container.AssetContainerConstant;
 import com.elfmcys.ysm.mock.classpath.EndpointEvidence;
-import com.elfmcys.ysm.mock.classpath.MockNativeRuntime;
+import com.elfmcys.ysm.mock.classpath.MockModelRuntime;
 import com.elfmcys.ysm.mock.classpath.MockScenarioFixture;
 import com.elfmcys.ysm.mock.classpath.MockWireIo;
 import com.elfmcys.ysm.mock.classpath.SocketByteCarrier;
@@ -58,7 +58,7 @@ final class MockClientSystem {
         var evidence = new EndpointEvidence(args[4], "client", Path.of(args[3]));
         var fixtureRoot = Path.of(args[6]).toAbsolutePath().normalize();
         var input = Path.of(args[7]).toAbsolutePath().normalize();
-        var nativeSha256 = MockNativeRuntime.initialize(Path.of(args[8]));
+        var runtimeSha256 = MockModelRuntime.initialize(Path.of(args[8]));
         Throwable failure = null;
         var ownersClosed = 0;
         try (var fixture = MockScenarioFixture.create(fixtureRoot.resolve("fixture"));
@@ -76,7 +76,7 @@ final class MockClientSystem {
                     "bootstrap", "ordinary-java-main",
                     "fixture", fixture.inventory(),
                     "headless", true,
-                    "nativeSha256", nativeSha256,
+                    "runtimeSha256", runtimeSha256,
                     "physicalSide", "client",
                     "pid", ProcessHandle.current().pid(),
                     "port", port,
@@ -292,7 +292,7 @@ final class MockClientSystem {
         var evidence = new EndpointEvidence(args[4], "client", Path.of(args[3]));
         var fixtureRoot = Path.of(args[6]).toAbsolutePath().normalize();
         var input = Path.of(args[7]).toAbsolutePath().normalize();
-        var nativeSha256 = MockNativeRuntime.initialize(Path.of(args[8]));
+        var runtimeSha256 = MockModelRuntime.initialize(Path.of(args[8]));
         var owners = new ArrayList<ScaleClientOwner>();
         var allOwners = new ArrayList<ScaleClientOwner>();
         Throwable failure = null;
@@ -308,7 +308,7 @@ final class MockClientSystem {
                     "bootstrap", "ordinary-java-main",
                     "fixture", fixture.inventory(),
                     "headless", true,
-                    "nativeSha256", nativeSha256,
+                    "runtimeSha256", runtimeSha256,
                     "physicalSide", "client",
                     "pid", ProcessHandle.current().pid(),
                     "port", port,

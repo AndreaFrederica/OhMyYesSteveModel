@@ -25,7 +25,6 @@ tasks.named('wrapper', Wrapper).configure {
 }
 
 apply from: 'gradle/local-properties.gradle'
-apply from: 'gradle/native.gradle'
 apply from: 'gradle/fast-run.gradle'
 apply from: 'gradle/schema.gradle'
 apply from: 'gradle/builtin-index.gradle'
@@ -41,6 +40,10 @@ java {
 
 sourceSets {
     mockSupport
+    worldTest {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
     mockCommon {
         compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath +
                 sourceSets.mockSupport.output
@@ -112,6 +115,15 @@ mcpForge {
             loadedMods = [mods.ysm]
         }
 
+        worldTest {
+            client()
+            gameDirectory = layout.buildDirectory.dir('world-test/game')
+            programArguments = ['--username', 'OMYSM_QA', '--width', '1024', '--height', '640',
+                                '--mixin.config', 'ysm.mixins.json']
+            loadedMods = [mods.ysm]
+            disableIdeRun()
+        }
+
         mockHostClientA {
             client()
             sourceSet = sourceSets.mockHost
@@ -165,7 +177,9 @@ processResources {
     filteringCharset "UTF-8"
 
     from("LICENSE")
+    from("LICENSE-ARTWORK.md")
     from("NOTICE.md")
+    from("logo/main.png") { rename { 'oh-my-ysm.png' } }
 
     filesMatching("mcmod.info") {
         expand "mod_version": project.version
@@ -254,7 +268,28 @@ def relocateProcessorAsmTask = tasks.register(
     relocate 'org.objectweb.asm', 'com.elfmcys.ysm.api.internal.processor.asm'
 }
 
+// The UF dev jar has named bytecode but carries a production SRG refmap.
+// Strip only that map on the development classpath; keep the coremod manifest intact.
+def ufDevJar = providers.gradleProperty('modularUiUfJar').orElse(
+        ysmLocalProperties.getProperty('modularUiUfJar', 'libs/modularui-3.4.0-dev.jar'))
+def namedUf = tasks.register('prepareNamedModularUi', Zip) {
+    archiveFileName = 'modularui-3.4.0-named.jar'
+    destinationDirectory = layout.buildDirectory.dir('dev-libs')
+    from(zipTree(file(ufDevJar.get()))) { exclude 'mixins.modularui.refmap.json' }
+}
+
+def omysmRuntimeJar = providers.gradleProperty('omysmLibJar').orElse(
+        ysmLocalProperties.getProperty('omysmLibJar', 'libs/omysmlib-2.0.0-dev-mc1.12.2.jar'))
+
 dependencies {
+    // Standalone FML dependency. Only ysmImplementation is shaded into the mod.
+    implementation files(omysmRuntimeJar)
+    // UF's IMuiScreen extends the optional NEA interface before FML strips it.
+    modCompileOnly 'curse.maven:neverenoughanimation-1062347:6533650'
+    // UF includes the XML compiler and ModernConfig; never bundle another copy.
+    compileOnly files(namedUf.flatMap { it.archiveFile })
+    testRuntimeOnly files(namedUf.flatMap { it.archiveFile })
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     processorAsm 'org.ow2.asm:asm:9.7.1'
     processorAsm 'org.ow2.asm:asm-tree:9.7.1'
     compileOnly files(relocateProcessorAsmTask.flatMap { it.archiveFile })
@@ -527,6 +562,36 @@ def productionArchives = providers.provider {
      tasks.named('shadowJar').get().archiveFile.get().asFile]
 }
 
+tasks.register('verifyStandaloneDependencies') {
+    group = 'verification'
+    description = 'Check production archives and the standalone V2 runtime for forbidden libraries.'
+    dependsOn tasks.named('jar'), tasks.named('shadowJar')
+    inputs.files(productionArchives)
+    def runtime = layout.file(omysmRuntimeJar.map { project.file(it) })
+    inputs.file(runtime)
+    doLast {
+        def inspect = { File artifact, boolean host ->
+            new java.util.zip.ZipFile(artifact).withCloseable { jar ->
+                def leak = jar.entries().find { entry ->
+                    def path = entry.name
+                    if (path ==~ /(?i)(.*\/)?(lib)?ysm\.(dll|so|dylib)/) return true
+                    if (!host) return false
+                    path.startsWith('com/elfmcys/ysm/qa/') ||
+                            path.startsWith('cc/sirrus/ysmlib/') || path.startsWith('dev/spm/') ||
+                            path.startsWith('META-INF/ysmlib/natives/') ||
+                            path.startsWith('com/cleanroommc/modularui/') ||
+                            path.startsWith('cc/sirrus/modernconfig/') ||
+                            path ==~ /(?i).*(omysmlib|modularui|spm-core).*\.jar/
+                }
+                if (leak) throw new GradleException("Forbidden dependency in ${artifact.name}: ${leak.name}")
+            }
+        }
+        productionArchives.get().each { inspect(it, true) }
+        inspect(runtime.get().asFile, false)
+    }
+}
+check.dependsOn verifyStandaloneDependencies
+
 tasks.register('verifyMockHostPackaging') {
     description = 'Verifies mock-only classes and resources are absent from release archives.'
     group = 'verification'
@@ -558,15 +623,15 @@ def modelManagementMockSystemEvidenceDir = providers.gradleProperty(
         'modelManagementMockSystemEvidenceDir')
 def modelManagementMockTaskRoot = providers.gradleProperty(
         'modelManagementMockTaskRoot')
-def modelManagementMockNativeRoot = providers.gradleProperty(
-        'modelManagementMockNativeRoot')
 def mockClientPhysicalClasspath = files(
+        omysmRuntimeJar,
         sourceSets.mockClient.output,
         sourceSets.mockCommon.output,
         sourceSets.mockSupport.output,
         sourceSets.main.output,
         configurations.mockHostClientALegacyClasspath)
 def mockServerPhysicalClasspath = files(
+        omysmRuntimeJar,
         sourceSets.mockServer.output,
         sourceSets.mockCommon.output,
         sourceSets.mockSupport.output,
@@ -718,7 +783,7 @@ tasks.register('modelManagementMockSystem', JavaExec) {
                  serverEntries.absolutePath,
                  sourceSets.mockClient.output.classesDirs.singleFile.absolutePath,
                  sourceSets.mockServer.output.classesDirs.singleFile.absolutePath,
-                 ysmNativeLibraryPath.get(),
+                 file(omysmRuntimeJar.get()).absolutePath,
                  'full'])
     }
 }
@@ -785,7 +850,7 @@ tasks.register('modelManagementMockExact100', JavaExec) {
                  serverEntries.absolutePath,
                  sourceSets.mockClient.output.classesDirs.singleFile.absolutePath,
                  sourceSets.mockServer.output.classesDirs.singleFile.absolutePath,
-                 ysmNativeLibraryPath.get(),
+                 file(omysmRuntimeJar.get()).absolutePath,
                  'exact-100'])
     }
 }
@@ -823,7 +888,7 @@ tasks.register('modelManagementMockForge', JavaExec) {
         args projectDir.absolutePath,
                 evidenceRoot.absolutePath,
                 modelManagementMockJavaRevision.get(),
-                ysmNativeLibraryPath.get(),
+                file(omysmRuntimeJar.get()).absolutePath,
                 modelManagementMockImplementationRevision.toString(),
                 layout.buildDirectory.file(
                         'moddev/runMockHostServer.cmd').get().asFile.absolutePath,
@@ -870,13 +935,6 @@ tasks.register('modelManagementMockFinal', JavaExec) {
                 ? new File(configuredValue)
                 : layout.buildDirectory.dir('model-management-mock/final').get().asFile
         def evidenceRoot = validateMockEvidenceRoot(configured, explicitlyConfigured)
-        def nativeRoot = modelManagementMockNativeRoot.isPresent()
-                ? new File(modelManagementMockNativeRoot.get()).canonicalFile
-                : new File(taskRoot.parentFile.parentFile.parentFile, 'ysm-ng').canonicalFile
-        if (!nativeRoot.isAbsolute() || !new File(nativeRoot, '.git').exists()) {
-            throw new GradleException(
-                    "Invalid modelManagementMockNativeRoot: ${nativeRoot}")
-        }
         delete evidenceRoot
         mkdir evidenceRoot
         java.nio.file.Files.writeString(
@@ -901,7 +959,7 @@ tasks.register('modelManagementMockFinal', JavaExec) {
                  layout.buildDirectory.dir('test-results/processorTest').get().asFile.absolutePath,
                  layout.buildDirectory.dir('test-results/modelManagementMockSupervisorTest')
                          .get().asFile.absolutePath,
-                 nativeRoot.absolutePath])
+                 file(omysmRuntimeJar.get()).absolutePath])
     }
 }
 
@@ -991,5 +1049,50 @@ idea {
     module {
         downloadSources = true
         downloadJavadoc = true
+    }
+}
+
+// Isolated source set avoids loading unrelated integration fixtures.
+sourceSets {
+    uiTest {
+        compileClasspath += sourceSets.main.output.classesDirs + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output.classesDirs + configurations.runtimeClasspath + files("src/main/resources")
+    }
+}
+configurations.uiTestImplementation.extendsFrom(configurations.testImplementation)
+configurations.uiTestRuntimeOnly.extendsFrom(configurations.testRuntimeOnly)
+tasks.register('uiTest', Test) {
+    testClassesDirs = sourceSets.uiTest.output.classesDirs
+    classpath = sourceSets.uiTest.runtimeClasspath
+}
+
+// Foundation delegates cc.sirrus.* to the application loader when UF is on the JVM
+// classpath. Load the complete mod from mods/ instead so its GUI shares Minecraft's loader.
+[Client: file('run/client_a'), Client2: file('run/client_b'), Server: file('run/server'),
+ WorldTest: layout.buildDirectory.dir('world-test/game').get().asFile,
+ MockHostClientA: layout.buildDirectory.dir('model-management-mock/unused/client-a').get().asFile,
+ MockHostClientB: layout.buildDirectory.dir('model-management-mock/unused/client-b').get().asFile,
+ MockHostServer: layout.buildDirectory.dir('model-management-mock/unused/server').get().asFile].each { suffix, game ->
+    def stage = tasks.register("stage${suffix}ModularUi", Copy) {
+        from namedUf.flatMap { it.archiveFile }
+        into new File(game, 'mods')
+    }
+    tasks.matching { it.name == "run${suffix}" }.configureEach { dependsOn stage }
+}
+
+// Explicit, graphical integration test only. A clean client exit alone is not a pass.
+def worldProbe = tasks.register('worldTestJar', Jar) {
+    archiveFileName = 'omysm-world-test.jar'
+    destinationDirectory = layout.buildDirectory.dir('world-test/game/mods')
+    from sourceSets.worldTest.output
+}
+tasks.matching { it.name == 'runWorldTest' }.configureEach {
+    dependsOn worldProbe
+    def receipt = layout.buildDirectory.file('world-test/game/selection.ok')
+    doFirst { java.nio.file.Files.deleteIfExists(receipt.get().asFile.toPath()) }
+    doLast {
+        def result = receipt.get().asFile
+        if (!result.isFile()) throw new GradleException('World test exited without verifying model selection')
+        logger.lifecycle("World test: ${result.text}")
     }
 }

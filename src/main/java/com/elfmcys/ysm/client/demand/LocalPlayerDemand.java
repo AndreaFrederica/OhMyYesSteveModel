@@ -1,6 +1,7 @@
 package com.elfmcys.ysm.client.demand;
 
 import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import com.elfmcys.ysm.model.resource.client.AcquireResult;
 import com.elfmcys.ysm.model.resource.client.ResourceLease;
 import com.elfmcys.ysm.model.resource.client.ResourceRequest;
@@ -15,6 +16,8 @@ import org.jetbrains.annotations.Nullable;
 /** Owns the local player's current selection and resource effects for one client session. */
 public final class LocalPlayerDemand implements AutoCloseable {
     public interface ResourceAccess {
+        @Nullable ModelFileIdentity identity(Hash256 modelId);
+
         ResourceRequest request(Hash256 modelId, String textureId);
 
         CompletableFuture<Optional<ResourceLease>> getOrStartOffline(ResourceRequest request);
@@ -23,7 +26,7 @@ public final class LocalPlayerDemand implements AutoCloseable {
     }
 
     public interface SelectionEffect {
-        boolean available();
+        boolean available(@Nullable Hash256 modelId, String textureId);
 
         void send(@Nullable Hash256 modelId, String textureId);
     }
@@ -50,13 +53,20 @@ public final class LocalPlayerDemand implements AutoCloseable {
     }
 
     public void select(@Nullable Hash256 modelId, String textureId) {
-        var next = new SelectionKey(modelId, textureId);
-        if (current != null && current.equals(next)) {
+        var identity = modelId == null ? null : resources.identity(modelId);
+        if (modelId != null && identity == null) {
+            reset();
+            return;
+        }
+        var next = new SelectionKey(identity, textureId);
+        if (next.equals(current)) {
+            // Explicitly selecting again may follow a rejection or a server-forced change.
+            selectionSent = false;
             tick();
             return;
         }
         clearCurrent();
-        if (!selections.available()) {
+        if (!selections.available(next.modelId(), next.textureId)) {
             timeline.reset();
             return;
         }
@@ -67,7 +77,7 @@ public final class LocalPlayerDemand implements AutoCloseable {
             resourceFinished = true;
         } else {
             try {
-                request = resources.request(modelId, textureId);
+                request = resources.request(modelId, next.textureId);
                 offline = resources.getOrStartOffline(request);
             } catch (RuntimeException failure) {
                 request = null;
@@ -78,10 +88,11 @@ public final class LocalPlayerDemand implements AutoCloseable {
     }
 
     public void tick() {
-        if (current == null) {
+        if (current == null || (selectionSent && resourceFinished)) {
             return;
         }
-        if (!selections.available()) {
+        if (current.identity != null && !current.identity.equals(resources.identity(current.modelId()))
+                || !selections.available(current.modelId(), current.textureId)) {
             reset();
             return;
         }
@@ -94,7 +105,7 @@ public final class LocalPlayerDemand implements AutoCloseable {
                 ContinuousDemand.SWITCH_DWELL_MILLIS)) {
             selectionSent = true;
             try {
-                selections.send(current.modelId, current.textureId);
+                selections.send(current.modelId(), current.textureId);
             } catch (RuntimeException ignored) {
                 // Resource demand remains independently eligible.
             }
@@ -109,7 +120,7 @@ public final class LocalPlayerDemand implements AutoCloseable {
                     ContinuousDemand.SWITCH_DWELL_MILLIS)) {
                 return;
             }
-            offline.cancel(false);
+            cancelOffline(offline);
             offline = null;
             offlineMiss = true;
         }
@@ -217,7 +228,11 @@ public final class LocalPlayerDemand implements AutoCloseable {
         current.cancel(false);
     }
 
-    private record SelectionKey(@Nullable Hash256 modelId, String textureId) {
+    private record SelectionKey(@Nullable ModelFileIdentity identity, String textureId) {
+        private Hash256 modelId() {
+            return identity == null ? null : identity.modelId();
+        }
+
         private SelectionKey {
             textureId = Objects.requireNonNullElse(textureId, "");
         }

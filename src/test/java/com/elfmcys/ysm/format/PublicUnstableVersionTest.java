@@ -24,8 +24,8 @@ class PublicUnstableVersionTest {
                 () -> assertEquals(expected, ModelFileConstant.CURRENT_VERSION.toString()),
                 () -> assertEquals(bakedModelExpected, BakedModelConstant.CURRENT_VERSION.toString()),
                 () -> assertEquals(expected, BakedAssetConstant.CURRENT_VERSION.toString()),
-                () -> assertEquals("0.3.0-unstable", ProtocolVersion.CURRENT),
-                () -> assertEquals("0.3.0-unstable", ProtocolVersion.TRANSPORT_VERSION)
+                () -> assertEquals("0.4.0-unstable", ProtocolVersion.CURRENT),
+                () -> assertEquals("0.4.0-unstable", ProtocolVersion.TRANSPORT_VERSION)
         );
     }
 }

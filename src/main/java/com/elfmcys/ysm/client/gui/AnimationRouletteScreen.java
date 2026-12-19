@@ -128,7 +128,7 @@ public class AnimationRouletteScreen extends Screen {
         if (this.current != null && this.classifyMap.containsKey(current.getLeft())) {
             this.extraAnimations = this.classifyMap.get(current.getLeft()).extraAnimation();
         } else {
-            this.extraAnimations = clientModel.info().getExtraAnimations();
+            this.extraAnimations = com.elfmcys.ysm.client.animation.GeneralAnimationActions.entries(clientModel);
             CACHE.clear();
             CACHE.add(MutablePair.of(StringUtils.EMPTY, this.current == null ? 0 : this.current.getRight()));
             this.current = CACHE.peekLast();
@@ -154,7 +154,7 @@ public class AnimationRouletteScreen extends Screen {
         if (this.classifyMap.containsKey(current.getLeft())) {
             this.extraAnimations = this.classifyMap.get(current.getLeft()).extraAnimation();
         } else {
-            this.extraAnimations = model.info().getExtraAnimations();
+            this.extraAnimations = com.elfmcys.ysm.client.animation.GeneralAnimationActions.entries(model);
             CACHE.clear();
             CACHE.add(MutablePair.of(StringUtils.EMPTY, this.current.getRight()));
             this.current = CACHE.peekLast();
@@ -198,8 +198,8 @@ public class AnimationRouletteScreen extends Screen {
         }
 
         // 翻页按钮
-        this.addButton(new FlatColorButton(this.x + 125, this.y - 102, 30, 30, "<", b -> this.pageUp()));
-        this.addButton(new FlatColorButton(this.x + 240, this.y - 102, 30, 30, ">", b -> this.pageDown()));
+        this.addButton(new FlatIconButton(this.x + 125, this.y - 102, 30, 30, UiIcon.LEFT, b -> this.pageUp()));
+        this.addButton(new FlatIconButton(this.x + 240, this.y - 102, 30, 30, UiIcon.RIGHT, b -> this.pageDown()));
 
         // 添加返回按钮
         String name = I18n.format("gui.yes_steve_model.model.return");
@@ -208,7 +208,7 @@ public class AnimationRouletteScreen extends Screen {
         // 配置按钮
         if (configButtons != null) {
             // 配置上下滚动按钮
-            this.scrollConfigUpBtn = new FlatColorButton(this.x + 242, this.y - 46, 28, 60, "↑", b -> {
+            this.scrollConfigUpBtn = new FlatIconButton(this.x + 242, this.y - 46, 28, 60, UiIcon.UP, b -> {
                 this.configScrollUp(50);
                 if (this.configScrollY == 0 && this.scrollConfigUpBtn != null) {
                     this.scrollConfigUpBtn.enabled = false;
@@ -217,7 +217,7 @@ public class AnimationRouletteScreen extends Screen {
                     this.scrollConfigDownBtn.enabled = true;
                 }
             });
-            this.scrollConfigDownBtn = new FlatColorButton(this.x + 242, this.y + 50, 28, 60, "↓", b -> {
+            this.scrollConfigDownBtn = new FlatIconButton(this.x + 242, this.y + 50, 28, 60, UiIcon.DOWN, b -> {
                 this.configScrollDown(50);
                 if (this.configScrollY == this.maxScrollY && this.scrollConfigDownBtn != null) {
                     this.scrollConfigDownBtn.enabled = false;
@@ -658,7 +658,8 @@ public class AnimationRouletteScreen extends Screen {
             }
         } else if (player != null) {
             var cap = player.getCapability(PlayerAnimatableCapabilityProvider.CAP, null);
-            if (cap != null) cap.playExtraAnimation(selectKey);
+            if (cap != null && cap.usesSceneRenderer()) ClientProtocolGateway.playSelfAnimation(selectKey);
+            else if (cap != null) cap.playExtraAnimation(selectKey);
         }
         if (player != null && ClientConfig.PRINT_ANIMATION_ROULETTE_MSG) {
             ITextComponent component = new TextComponentTranslation("message.yes_steve_model.model.animation_roulette.play", selectKey);

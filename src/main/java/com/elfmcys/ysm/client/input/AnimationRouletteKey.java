@@ -48,7 +48,7 @@ public class AnimationRouletteKey {
                 if (cap != null) {
                     String modelId = cap.getModelId();
                     var model = cap.getModelRenderTarget();
-                    if (model != null && !model.info().getExtraAnimations().isEmpty()) {
+                    if (model != null && !com.elfmcys.ysm.client.animation.GeneralAnimationActions.entries(model).isEmpty()) {
                         if (Minecraft.getMinecraft().currentScreen == null) {
                             Minecraft.getMinecraft().displayGuiScreen(new AnimationRouletteScreen(modelId, model, cap));
                             return;

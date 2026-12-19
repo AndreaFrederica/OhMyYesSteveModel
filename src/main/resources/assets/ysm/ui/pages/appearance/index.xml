@@ -1,0 +1,33 @@
+<mui:container xmlns:mui="urn:mui" xmlns:ysm="urn:ysm" id="appearance">
+    <mui:container id="motions"/>
+    <mui:container id="scene"/>
+    <mui:container id="textures"/>
+    <mui:text id="motion-title"/>
+    <mui:text id="texture-title"/>
+    <ysm:tool action="back"/>
+    <ysm:tool action="ground"/>
+    <ysm:tool action="reset"/>
+    <ysm:tool action="stop"/>
+    <ysm:animation slot="0"/>
+    <ysm:animation slot="1"/>
+    <ysm:animation slot="2"/>
+    <ysm:animation slot="3"/>
+    <ysm:animation slot="4"/>
+    <ysm:animation slot="5"/>
+    <ysm:animation slot="6"/>
+    <ysm:animation slot="7"/>
+    <ysm:animation slot="8"/>
+    <ysm:animation slot="9"/>
+    <ysm:animation slot="10"/>
+    <ysm:animation slot="11"/>
+    <ysm:animation slot="12"/>
+    <ysm:animation slot="13"/>
+    <ysm:animation slot="14"/>
+    <ysm:animation slot="15"/>
+    <ysm:tool action="prev"/>
+    <mui:text id="motion-counter" scale="0.9"/>
+    <ysm:tool action="next"/>
+    <ysm:tool action="previous_texture"/>
+    <mui:text id="texture-counter" scale="0.9"/>
+    <ysm:tool action="next_texture"/>
+</mui:container>

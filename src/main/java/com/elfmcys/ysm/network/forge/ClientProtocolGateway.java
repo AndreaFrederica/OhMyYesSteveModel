@@ -2,7 +2,9 @@ package com.elfmcys.ysm.network.forge;
 
 import com.elfmcys.ysm.capability.PlayerAnimatableCapability;
 import com.elfmcys.ysm.client.demand.LocalPlayerDemand;
+import com.elfmcys.ysm.config.ServerConfig;
 import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import com.elfmcys.ysm.model.resource.client.ResourceLease;
 import com.elfmcys.ysm.model.resource.client.ResourceRequest;
 import com.elfmcys.ysm.model.service.ClientModelService;
@@ -34,6 +36,12 @@ public final class ClientProtocolGateway {
             ClientProtocolGateway::monotonicMillis,
             new LocalPlayerDemand.ResourceAccess() {
                 @Override
+                public ModelFileIdentity identity(Hash256 modelId) {
+                    var entry = ClientModelService.instance().catalog().find(modelId).orElse(null);
+                    return entry == null ? null : ClientSessionRuntime.publicationIdentity(entry.displayRepresentation().identity());
+                }
+
+                @Override
                 public ResourceRequest request(
                         Hash256 modelId, String textureId) {
                     return ClientModelService.instance().resourceRequest(modelId, textureId);
@@ -53,9 +61,9 @@ public final class ClientProtocolGateway {
             },
             new LocalPlayerDemand.SelectionEffect() {
                 @Override
-                public boolean available() {
-                    return NetworkHandler.isRemoteChannelPresent()
-                            && ClientSessionRuntime.businessSession().isPresent();
+                public boolean available(Hash256 modelId, String textureId) {
+                    return NetworkHandler.isRemoteChannelPresent() && ServerConfig.CAN_SWITCH_MODEL
+                            && ClientSessionRuntime.canRequestSelection(modelId, textureId);
                 }
 
                 @Override
@@ -78,15 +86,43 @@ public final class ClientProtocolGateway {
     }
 
     public static void playSelfAnimation(String animationId) {
+        var player = net.minecraft.client.Minecraft.getMinecraft().player;
+        if (player != null) {
+            var cap = player.getCapability(com.elfmcys.ysm.capability.PlayerAnimatableCapabilityProvider.CAP, null);
+            if (cap != null && cap.isSpm() && !NetworkHandler.isRemoteChannelPresent()) {
+                cap.playExtraAnimation(animationId);
+                return;
+            }
+            if (cap != null && cap.isGeneralMesh()) {
+                if(animationId.startsWith("face/")) {
+                    if(animationId.equals("face/release"))com.elfmcys.ysm.client.animation.GeneralExpressions.clear(cap);
+                    else {String id=animationId;for(String name:cap.getModelRenderTarget().generalMeshResources().profile().features().expressions().keySet())if(id.equals("face/"+com.elfmcys.ysm.client.animation.GeneralExpressions.variable(name))){com.elfmcys.ysm.client.animation.GeneralExpressions.clear(cap);com.elfmcys.ysm.client.animation.GeneralExpressions.set(cap,name,1f);break;}}
+                    return;
+                }
+                var action = com.elfmcys.ysm.client.animation.GeneralAnimationActions.resolve(cap.getModelRenderTarget(), animationId);
+                if (action == null) return;
+                if(com.elfmcys.ysm.client.animation.GeneralExpressions.faceOnly(cap.getModelRenderTarget().generalMeshResources().profile(),action.animation().selection().sourceId())){
+                    com.elfmcys.ysm.client.animation.GeneralExpressions.clear(cap);com.elfmcys.ysm.client.animation.GeneralExpressions.play(cap,action.animation().selection().sourceId(),action.loop());return;
+                }
+                animationId = com.elfmcys.ysm.model.domain.SceneActionId.requestAt(
+                        com.elfmcys.ysm.model.domain.SceneActionId.of(action.animation(), action.loop()),player.world.getTotalWorldTime(), System.nanoTime());
+                if (!NetworkHandler.isRemoteChannelPresent()) { cap.playExtraAnimation(animationId);return; }
+            }
+        }
         STATE_REPORTER.setAnimation(animationId);
     }
 
     public static void stopSelfAnimation() {
+        var player = net.minecraft.client.Minecraft.getMinecraft().player;
+        if (player != null) {
+            var cap = player.getCapability(com.elfmcys.ysm.capability.PlayerAnimatableCapabilityProvider.CAP, null);
+            if (cap != null && cap.usesSceneRenderer()) cap.stopExtraAnimation();
+        }
         STATE_REPORTER.setAnimation("");
     }
 
-    public static void acceptAuthoritativeFull(Hash256 modelHash, Integer roamingKey) {
-        STATE_REPORTER.acceptAuthoritativeFull(modelHash, roamingKey);
+    public static void acceptAuthoritativeFull(Hash256 modelHash, String textureId, Integer roamingKey) {
+        STATE_REPORTER.acceptAuthoritativeFull(modelHash, textureId, roamingKey);
     }
 
     public static void localPlayerCloned() {
@@ -120,10 +156,13 @@ public final class ClientProtocolGateway {
         STATE_REPORTER.setAnimation("");
         var request = SelectModelRequest.newBuilder()
                 .setTextureId(textureId);
-        if (hash == null) {
-            request.setIntrinsicDefault(true);
+        var published = ClientSessionRuntime.publishedIdentity(hash);
+        if (published == null) {
+            if (hash != null && !hash.equals(ClientModelService.instance().defaultRenderTarget().modelHash())) return;
+            request.setIntrinsicDefault(true).setTextureId("");
         } else {
-            request.setModelId(ByteBuffer.wrap(hash.bytes()));
+            request.setModelId(ByteBuffer.wrap(hash.bytes()))
+                    .setContainerId(ByteBuffer.wrap(published.containerId().bytes()));
         }
         send(ProtocolMessages.SELECT_MODEL_REQUEST_ID, request.build());
     }

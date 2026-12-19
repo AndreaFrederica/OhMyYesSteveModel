@@ -28,7 +28,7 @@ public final class PreviewRenderHost {
             throw new IllegalArgumentException("Preview rendering requires a ready target");
         }
         var target = ready.target();
-        if (target.playerResources() == null) {
+        if (!target.isPlayerTarget()) {
             throw new IllegalArgumentException("Preview rendering requires a player target");
         }
 
@@ -58,6 +58,9 @@ public final class PreviewRenderHost {
                 GlStateManager.matrixMode(5888);
                 GlStateManager.loadIdentity();
 
+                // Match EntityRenderer.setupOverlayRendering: GUI geometry is near z=0,
+                // outside the 1000..3000 clip range without the overlay view translation.
+                GlStateManager.translate(0.0F, 0.0F, -2000.0F);
                 offscreen = new Framebuffer(WIDTH, HEIGHT, true);
                 offscreen.setFramebufferColor(0.0F, 0.0F, 0.0F, 0.0F);
                 offscreen.framebufferClear();

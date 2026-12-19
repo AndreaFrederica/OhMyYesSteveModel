@@ -218,14 +218,15 @@ public final class ControlHandler {
         if (modelCapability == null) {
             return;
         }
-        ServerModelService.instance().catalog().ifPresent(snapshot -> {
-            if (hash == null) {
-                ModelSelectionService.selectBuiltinDefault(modelCapability, snapshot, textureId);
-            } else {
-                modelCapability.setModelAndTexture(hash, textureId);
-            }
-            modelCapability.applyClientAnimation("");
-        });
+        var session = ServerModelService.instance().session(sender).orElse(null);
+        if (session == null || !session.active()) return;
+        var snapshot = session.serverCatalog();
+        if (hash == null) {
+            ModelSelectionService.selectBuiltinDefault(modelCapability, snapshot, textureId);
+        } else {
+            modelCapability.setModelAndTexture(hash, textureId);
+        }
+        modelCapability.applyClientAnimation("");
         if (publishState && PlayerStateHandler.sendAuthoritativeFull(sender, true)
                 && sender.getRidingEntity() != null && sender.getRidingEntity().getControllingPassenger() == sender) {
             CapabilityEvent.onVehicleSetModel(sender.getRidingEntity(), sender);

@@ -1,6 +1,7 @@
 package com.elfmcys.ysm.model.catalog.snapshot;
 
 import com.elfmcys.ysm.model.catalog.content.ContentBinding;
+import com.elfmcys.ysm.model.catalog.content.ModelContent;
 import com.elfmcys.ysm.model.catalog.source.CatalogModelLocation;
 import com.elfmcys.ysm.model.catalog.source.CatalogRootKind;
 
@@ -14,6 +15,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 
 /** Immutable authoritative current-content map. */
 public record CatalogSnapshot(Map<Hash256, CatalogRecord> byModelId,
@@ -52,15 +56,19 @@ public record CatalogSnapshot(Map<Hash256, CatalogRecord> byModelId,
 
     /** Retains the one process-resident model while dropping every optional view. */
     public CatalogSnapshot intrinsicDefaultOnly() {
-        return new CatalogSnapshot(intrinsicDefaultRecords(), packs, report);
+        return new CatalogSnapshot(intrinsicDefaultRecords(), List.of(), report);
     }
 
     /** Adds only the process-resident default from another side-local snapshot. */
     public CatalogSnapshot withIntrinsicDefaultFrom(CatalogSnapshot source) {
         Objects.requireNonNull(source, "source");
+        // The resident default is side-local authority.  Put it first, then
+        // add publication records only when their model id is absent; a
+        // remote publication must never shadow the local default through a
+        // model-id collision or malformed publication.
         var records = new LinkedHashMap<Hash256, CatalogRecord>(
                 source.intrinsicDefaultRecords());
-        records.putAll(byModelId);
+        byModelId.forEach(records::putIfAbsent);
         return new CatalogSnapshot(records, packs, report);
     }
 
@@ -75,6 +83,41 @@ public record CatalogSnapshot(Map<Hash256, CatalogRecord> byModelId,
 
     public Optional<Hash256> resolve(HierarchyPath path) {
         return Optional.ofNullable(byPath.get(path));
+    }
+
+    /**
+     * Releases content owned only by this snapshot.  Catalog transitions may
+     * retain the exact same content object, so identity (not model id) is used
+     * to avoid closing a representation still owned by the successor.
+     * Callers must invoke this only after the transition has been delivered.
+     */
+    public void closeContentsReplacedBy(CatalogSnapshot successor) {
+        Objects.requireNonNull(successor, "successor");
+        closeContentsReplacedBy(successor, CatalogSnapshot.empty());
+    }
+
+    /** Same as {@link #closeContentsReplacedBy(CatalogSnapshot)}, while also
+     * retaining content owned by a side-local baseline outside the successor. */
+    public void closeContentsReplacedBy(CatalogSnapshot successor,
+                                        CatalogSnapshot additionallyRetained) {
+        Objects.requireNonNull(successor, "successor");
+        Objects.requireNonNull(additionallyRetained, "additionallyRetained");
+        Set<ModelContent> retained = Collections.newSetFromMap(new IdentityHashMap<>());
+        successor.byModelId.values().forEach(record -> retained.add(record.binding().content()));
+        additionallyRetained.byModelId.values()
+                .forEach(record -> retained.add(record.binding().content()));
+        Set<ModelContent> closed = Collections.newSetFromMap(new IdentityHashMap<>());
+        byModelId.values().forEach(record -> {
+            var content = record.binding().content();
+            if (!retained.contains(content) && closed.add(content)) {
+                try {
+                    content.representation().close();
+                } catch (Throwable ignored) {
+                    // A catalog replacement must release every other entry;
+                    // one broken close cannot strand the remaining resources.
+                }
+            }
+        });
     }
 
     private Map<Hash256, CatalogRecord> intrinsicDefaultRecords() {

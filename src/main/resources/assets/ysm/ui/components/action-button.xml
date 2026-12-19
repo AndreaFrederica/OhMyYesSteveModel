@@ -1,0 +1,5 @@
+<mui:component-root xmlns:mui="urn:mui">
+    <mui:button id="tool-${action}" class="tool" onclick="ysm:tool" data-action="${action}">
+        <mui:text id="caption-${action}" left="8" top="6" scale="0.9"/>
+    </mui:button>
+</mui:component-root>

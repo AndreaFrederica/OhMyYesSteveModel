@@ -157,17 +157,22 @@ public final class ReloadableModelCatalog implements AutoCloseable {
 
     public Subscription subscribe(Consumer<CatalogTransition> listener) {
         Objects.requireNonNull(listener, "listener");
-        final CatalogCandidate value;
         synchronized (this) {
             if (closed) {
                 throw new IllegalStateException("Catalog owner is closed");
             }
             listeners.add(listener);
-            value = current;
+            // Deliver the baseline while the registration lock is held.  If
+            // this were deferred until after leaving the lock, a concurrent
+            // publish could reach the new listener first and then the
+            // baseline callback would arrive out of order, allowing a client
+            // activation to regress to an older snapshot.
+            var value = current;
+            var empty = CatalogCandidate.empty();
+            notifyObserver(listener, new CatalogTransition(
+                    empty.index(), empty.snapshot(),
+                    value.index(), value.snapshot()));
         }
-        var empty = CatalogCandidate.empty();
-        notifyObserver(listener, new CatalogTransition(
-                empty.index(), empty.snapshot(), value.index(), value.snapshot()));
         return new Subscription(listener);
     }
 
@@ -194,16 +199,31 @@ public final class ReloadableModelCatalog implements AutoCloseable {
 
     private void publish(CatalogCandidate candidate) {
         final CatalogTransition transition;
+        final CatalogSnapshot retained;
         synchronized (this) {
             if (closed) {
-                return;
+                // Keep the last authoritative snapshot alive until the
+                // active scan has drained.  A late worker projection may
+                // share records with it; retain that baseline while disposing
+                // only content newly created by the rejected candidate.
+                transition = null;
+                retained = current.snapshot();
+            } else {
+                retained = null;
+                var previous = current;
+                current = candidate;
+                transition = new CatalogTransition(previous.index(), previous.snapshot(),
+                        candidate.index(), candidate.snapshot());
             }
-            var previous = current;
-            current = candidate;
-            transition = new CatalogTransition(previous.index(), previous.snapshot(),
-                    candidate.index(), candidate.snapshot());
+        }
+        if (transition == null) {
+            candidate.snapshot().closeContentsReplacedBy(CatalogSnapshot.empty(), retained);
+            return;
         }
         listeners.forEach(listener -> notifyObserver(listener, transition));
+        // The transition is now observable. Release only content that was not
+        // carried into the new authoritative snapshot.
+        transition.previous().closeContentsReplacedBy(transition.current());
     }
 
     private void finish(ActiveScan scan, ReloadStatus status, String message) {
@@ -230,17 +250,18 @@ public final class ReloadableModelCatalog implements AutoCloseable {
     public void close() {
         final ActiveScan scan;
         final ModelDirectoryWatcher currentWatcher;
+        final CatalogCandidate previous;
         synchronized (this) {
             if (closed) {
                 return;
             }
             closed = true;
+            previous = current;
             scan = active;
             active = null;
             currentWatcher = watcher;
             watcher = null;
             listeners.clear();
-            current = CatalogCandidate.empty();
             watcherReloadRequested.set(false);
         }
         if (scan != null) {
@@ -250,6 +271,15 @@ public final class ReloadableModelCatalog implements AutoCloseable {
         }
         if (currentWatcher != null) {
             currentWatcher.close();
+        }
+        // No successor remains after owner shutdown.
+        previous.snapshot().closeContentsReplacedBy(CatalogSnapshot.empty());
+        synchronized (this) {
+            // publish() is fenced by closed, so this is still the snapshot
+            // whose contents were just released.  Clear it only after all
+            // worker projections have drained to keep rejected projections
+            // from double-closing shared representations.
+            current = CatalogCandidate.empty();
         }
     }
 

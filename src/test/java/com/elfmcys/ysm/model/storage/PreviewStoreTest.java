@@ -42,9 +42,11 @@ class PreviewStoreTest {
         assertArrayEquals(PNG, accepted.bytes());
         assertArrayEquals(PNG, store.load(id).orElseThrow().bytes());
 
+        var committed = Files.readAllBytes(preview(cacheRoot, id));
+        assertFalse(Arrays.equals(PNG, committed));
         var replacement = Arrays.copyOf(PNG, PNG.length / 2);
         assertThrows(Exception.class, () -> store.accept(id, replacement));
-        assertArrayEquals(PNG, Files.readAllBytes(preview(cacheRoot, id)));
+        assertArrayEquals(committed, Files.readAllBytes(preview(cacheRoot, id)));
     }
 
     @Test
@@ -126,11 +128,11 @@ class PreviewStoreTest {
 
         new PreviewStore(cacheRoot).accept(id, PNG);
 
-        assertArrayEquals(PNG, Files.readAllBytes(preview(cacheRoot, id)));
+        assertArrayEquals(committed, Files.readAllBytes(preview(cacheRoot, id)));
     }
 
     private static Path preview(Path cacheRoot, Hash256 containerId) {
-        return cacheRoot.resolve("previews").resolve(containerId + ".image");
+        return cacheRoot.resolve("previews").resolve(containerId + ".spmc");
     }
 
     private static Hash256 hash(int value) {

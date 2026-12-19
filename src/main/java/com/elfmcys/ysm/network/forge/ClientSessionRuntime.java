@@ -4,13 +4,14 @@ import com.elfmcys.ysm.YesSteveModel;
 import com.elfmcys.ysm.buffer.UniBuffer;
 import com.elfmcys.ysm.config.ClientConfig;
 import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import com.elfmcys.ysm.model.resource.client.remote.RemotePresentationFetcher;
 import com.elfmcys.ysm.model.service.ClientModelService;
 import com.elfmcys.ysm.model.session.client.ClientModelSession;
 import com.elfmcys.ysm.model.session.client.RemoteCatalogActivation;
 import com.elfmcys.ysm.model.session.client.state.ActivationSnapshot;
-import com.elfmcys.ysm.model.session.client.state.PublicationEntry;
 import com.elfmcys.ysm.model.session.client.state.RemotePublicationSnapshot;
+import cc.sirrus.ysmlib.v2.sync.RevisionToken;
 import com.elfmcys.ysm.network.NetworkHandler;
 import com.elfmcys.ysm.network.protocol.NegotiatedSessionPolicy;
 import com.elfmcys.ysm.proto.network.ChunkFragment;
@@ -21,20 +22,23 @@ import com.elfmcys.ysm.proto.network.PreviewFragment;
 import com.elfmcys.ysm.proto.network.ResourceTransferFailure;
 import com.elfmcys.ysm.proto.network.SessionDeltaFragment;
 import com.elfmcys.ysm.proto.network.SessionFullFragment;
+
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.util.text.TextComponentTranslation;
 
-/** Connection-scoped owner of the one current client model session. */
+/**
+ * Connection-scoped owner of the one current client model session.
+ */
 public final class ClientSessionRuntime {
     private static ConnectionState current;
 
@@ -87,6 +91,23 @@ public final class ClientSessionRuntime {
 
     static synchronized Optional<BusinessSession> businessSession() {
         return current == null ? Optional.empty() : Optional.ofNullable(current.businessSession);
+    }
+
+    static synchronized boolean canRequestSelection(Hash256 modelId, String texture) {
+        return current != null && current.businessSession != null
+                && current.session.canRequestSelection(modelId, texture);
+    }
+
+    /** A repacked local file may back a different network container for the same model. */
+    public static synchronized ModelFileIdentity publicationIdentity(ModelFileIdentity local) {
+        var identity = publishedIdentity(local.modelId());
+        return identity == null ? local : identity;
+    }
+
+    static synchronized ModelFileIdentity publishedIdentity(Hash256 hash) {
+        if (hash == null || current == null || current.closed) return null;
+        return current.session.remoteSnapshot().map(snapshot -> snapshot.entries().get(hash))
+                .map(entry -> entry.identity()).orElse(null);
     }
 
     public static synchronized Optional<ClientModelSession.State> state() {
@@ -227,6 +248,7 @@ public final class ClientSessionRuntime {
         try {
             if (result.status() == SessionCollectionPublication.Status.FULL) {
                 owner.session.publishFull(result.publication());
+                owner.catalogDeltaFailureNotified = false;
             } else {
                 if (result.missingRemovals() != 0) {
                     YesSteveModel.LOGGER.debug(
@@ -257,10 +279,8 @@ public final class ClientSessionRuntime {
             return;
         }
         var translationKey = switch (status) {
-            case BASELINE_DRIFT ->
-                    "message.yes_steve_model.client.catalog_delta_drift";
-            case INTRINSIC_INVALID ->
-                    "message.yes_steve_model.client.catalog_delta_invalid";
+            case BASELINE_DRIFT -> "message.yes_steve_model.client.catalog_delta_drift";
+            case INTRINSIC_INVALID -> "message.yes_steve_model.client.catalog_delta_invalid";
             default -> throw new AssertionError("handled above");
         };
         owner.catalogDeltaFailureNotified = true;
@@ -289,28 +309,49 @@ public final class ClientSessionRuntime {
 
     private static void activateCurrent(
             ConnectionState connection, RemoteCatalogActivation activation) {
-        var snapshot = connection.session.activationSnapshot().orElseThrow();
+        var ticket = connection.session.activationTicket();
+        var snapshot = ticket.snapshot();
+        var expectedRevision = ticket.revision();
+        // Do not publish a ticket snapshot before the connection/revision
+        // fence has been checked.  The catalog listener is allowed to run
+        // synchronously and can replace the connection while handling an
+        // earlier publication.
+        if (!isActivationCurrent(connection, activation, expectedRevision)) return;
         ClientModelService.instance().publishSessionActivation(snapshot);
-        var expectedEntries = snapshot.publication().entries();
-        activation.activate(snapshot).whenComplete((result, failure) ->
-                Minecraft.getMinecraft().addScheduledTask(() ->
-                        completeActivation(connection, activation,
-                                expectedEntries, result, failure)));
+        // Publication listeners can synchronously change the connection or revision.
+        if (!isActivationCurrent(connection, activation, expectedRevision)) return;
+        var next = activation.activate(snapshot,
+                () -> isActivationCurrent(connection, activation, expectedRevision));
+        if (!isActivationCurrent(connection, activation, expectedRevision)) {
+            next.cancel(false);
+            return;
+        }
+        // Subscribe first: grant-only revisions still need the same metadata flight.
+        var previous = connection.activationSubscription;
+        connection.activationSubscription = next;
+        if (previous != null) previous.cancel(false);
+        next.whenComplete((result, failure) -> {
+            if (next.isCancelled()) return;
+            Minecraft.getMinecraft().addScheduledTask(() ->
+                    completeActivation(connection, activation, next, expectedRevision, result, failure));
+        });
+    }
+
+    private static boolean isActivationCurrent(ConnectionState connection, RemoteCatalogActivation activation,
+                                               RevisionToken expectedRevision) {
+        return current == connection && !connection.closed && connection.activation == activation
+                && connection.session.revision() == expectedRevision
+                && connection.session.state() == ClientModelSession.State.ACTIVE;
     }
 
     private static synchronized void completeActivation(
             ConnectionState connection, RemoteCatalogActivation activation,
-            Map<Hash256,
-                    PublicationEntry> expectedEntries,
+            CompletableFuture<ActivationSnapshot> subscription, RevisionToken expectedRevision,
             ActivationSnapshot snapshot,
             Throwable failure) {
-        if (current != connection || connection.closed
-                || connection.activation != activation
-                || connection.session.state() != ClientModelSession.State.ACTIVE
-                || !connection.session.remoteSnapshot().map(value ->
-                value.entries().equals(expectedEntries)).orElse(false)) {
-            return;
-        }
+        if (connection.activationSubscription != subscription
+                || !isActivationCurrent(connection, activation, expectedRevision)) return;
+        connection.activationSubscription = null;
         if (failure != null) {
             if (!superseded(failure)) {
                 failCatalogSession(connection);
@@ -318,7 +359,7 @@ public final class ClientSessionRuntime {
             return;
         }
         try {
-            connection.session.publishActivation(snapshot);
+            if (!connection.session.publishActivation(expectedRevision, snapshot)) return;
             ClientModelService.instance().publishSessionActivation(
                     connection.session.activationSnapshot().orElseThrow());
         } catch (RuntimeException invalid) {
@@ -429,6 +470,7 @@ public final class ClientSessionRuntime {
         private SessionCollectionPublication.Receiver collectionPublication;
         private ClientAssetTransfer assetTransfer;
         private RemoteCatalogActivation activation;
+        private CompletableFuture<ActivationSnapshot> activationSubscription;
         private Thread missingServerNotice;
         private boolean catalogDeltaFailureNotified;
         private volatile boolean closed;
@@ -494,6 +536,9 @@ public final class ClientSessionRuntime {
             assetTransfer = null;
             activation = null;
             collectionPublication = null;
+            var subscription = activationSubscription;
+            activationSubscription = null;
+            if (subscription != null) subscription.cancel(false);
             if (transfer != null) {
                 transfer.close();
             }

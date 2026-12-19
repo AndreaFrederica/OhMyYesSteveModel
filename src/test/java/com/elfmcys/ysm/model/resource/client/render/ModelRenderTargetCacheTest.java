@@ -639,7 +639,7 @@ class ModelRenderTargetCacheTest {
     }
 
     private static ModelRenderTarget closeableTarget() throws InstantiationException {
-        return new ModelRenderTarget(hash(99), "test", new RenderTargetResources() {},
+        return new ModelRenderTarget(new ModelFileIdentity(hash(99), hash(99)), "test", new RenderTargetResources() {},
                 (CommonAsset) UnsafeUtil.getUnsafe().allocateInstance(CommonAsset.class),
                 (ModelInfoView) UnsafeUtil.getUnsafe().allocateInstance(ModelInfoView.class));
     }

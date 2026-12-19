@@ -15,7 +15,11 @@ public class CapPredicate implements IAnimationPredicate<CustomPlayerEntity> {
         CustomPlayerEntity animatable = event.getAnimatableEntity();
         if (animatable instanceof IPreviewEntity guiEntity) {
             if (guiEntity.getPreviewInfo().hasPreview()) {
-                return playLoopAnimation(event, guiEntity.getPreviewInfo().getPreview());
+                var preview = guiEntity.getPreviewInfo().getPreview();
+                if (guiEntity.getPreviewInfo().consumeReplay(preview)) {
+                    event.getCodedController().indicateReload();
+                }
+                return playLoopAnimation(event, preview);
             }
             return PlayState.STOP;
         }

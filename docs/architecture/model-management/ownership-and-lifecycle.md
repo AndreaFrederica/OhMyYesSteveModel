@@ -38,7 +38,7 @@ flowchart LR
 - Minecraft `NativeImage`、profiler scope，以及临时 `NativeBuffer`、source capture、staging 与构造失败半成品由唯一词法 owner 确定性关闭；borrowed view 不注册 cleanup，也不释放 backing。
 - Immutable Proto 的 Java value 共享见[运行模型](../runtime-model.md#不可变-proto-发布边界)；buffer token、borrowed view、opaque handle 与 JNI fence 见[JNI 与内存](../native-runtime/jni-and-memory.md)。
 
-Cleaner 不承诺回收时限，HotSpot 也不会按 mimalloc/多数 GPU allocation 的真实大小主动增加 GC 压力。因此仍可达的 Ready target 或其他 shared native/GPU 资源，其物理回收延迟没有时间和容量上界；逻辑 retirement、lease release 或 session close 都不承诺立即物理回收。这是本设计为消除跨 owner 手动销毁竞态而接受的取舍。及时停止下载、释放文件/锁或结束 profiler scope 仍必须使用各自的显式取消/关闭协议，Cleaner 不能成为这些正确性门禁。
+Cleaner 不承诺回收时限，HotSpot 也不会按 mimalloc/GPU allocation 的真实大小主动增加 GC 压力。因此仍可达的 Ready target 或其他 shared native/GPU 资源，其物理回收延迟没有时间和容量上界；逻辑 retirement、lease release 或 session close 都不承诺立即物理回收。这是本设计为消除跨 owner 手动销毁竞态而接受的取舍。及时停止下载、释放文件/锁或结束 profiler scope 仍必须使用各自的显式取消/关闭协议，Cleaner 不能成为这些正确性门禁。
 
 ## 模型音频生命周期
 

@@ -261,6 +261,12 @@ public final class ManagedContainer implements ModelContent {
         return chunks instanceof ResidentChunkDataSource;
     }
 
+    /** The client catalog needs the parsed view and chunk source, not a native server-send buffer.
+     * The caller still owns the original representation. */
+    public ManagedContainer withoutMetadataPrefix() {
+        return new ManagedContainer(file, location, representation.withoutMetadataPrefix(), chunks);
+    }
+
     @Override
     public ModelRepresentation representation() {
         return representation;

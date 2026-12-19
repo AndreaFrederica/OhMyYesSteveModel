@@ -14,6 +14,14 @@ import net.minecraftforge.fml.relauncher.Side;
 
 @Mod.EventBusSubscriber(value = Side.CLIENT)
 public class ClientTickEvent {
+    private static long renderSequence;
+    public static long renderSequence() { return renderSequence; }
+
+    @SubscribeEvent
+    public static void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase == TickEvent.Phase.START) renderSequence++;
+    }
+
     private static int tickCount;
     private static int refreshRate = 60;
 

@@ -8,13 +8,10 @@ import com.elfmcys.ysm.proto.mixel.asset.model.data.CubeLegacy;
 import com.elfmcys.ysm.proto.mixel.asset.model.data.Cubes;
 import com.elfmcys.ysm.proto.mixel.asset.model.data.GeoModel;
 import com.elfmcys.ysm.proto.mixel.asset.model.data.GeoProperties;
-import com.elfmcys.ysm.testutil.NativeLibraryExtension;
 import com.elfmcys.ysm.util.ProtoUtil;
 import java.nio.ByteBuffer;
 import org.joml.Vector2f;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,8 +20,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@EnabledIfEnvironmentVariable(named = "YSM_NATIVE_PATH", matches = ".+")
-@ExtendWith(NativeLibraryExtension.class)
 class NativeModelStateIntegrationTest {
     @Test
     void tryBakeRejectsMalformedJavaOwnedGeometry() {

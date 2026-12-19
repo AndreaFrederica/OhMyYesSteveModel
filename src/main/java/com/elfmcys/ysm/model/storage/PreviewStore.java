@@ -9,9 +9,8 @@ import com.elfmcys.ysm.natives.image.ImageEncoder;
 import com.elfmcys.ysm.natives.image.ImageSource;
 
 import java.io.IOException;
-import java.nio.file.Files;
+import cc.sirrus.ysmlib.v2.storage.DerivedCache;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -21,17 +20,18 @@ public final class PreviewStore {
     public static final int MAX_DIMENSION = 4_096;
     public static final long MAX_PIXELS = 16L * 1024 * 1024;
 
-    private static final String PREVIEW_SUFFIX = ".image";
+    private static final String PREVIEW_SUFFIX = ".spmc";
 
     /** Independent preview images; weakly associated by container id. */
     private static final String PREVIEW_DIRECTORY = "previews";
 
     private final Path cacheRoot;
-    private final AtomicSharedCache cache;
+    private final DerivedCache cache;
 
     public PreviewStore(Path cacheRoot, AtomicSharedCache cache) {
         this.cacheRoot = Objects.requireNonNull(cacheRoot, "cacheRoot");
-        this.cache = Objects.requireNonNull(cache, "cache");
+        this.cache = new DerivedCache(cache.objects(), "omysm.preview", 1,
+                "image-v2:4096:16777216:gui-depth-v2", MAX_STORED_BYTES);
     }
 
     public PreviewStore(Path cacheRoot) {
@@ -46,10 +46,8 @@ public final class PreviewStore {
         Objects.requireNonNull(containerId, "containerId");
         var path = previewPath(containerId);
         try {
-            if (!Files.isRegularFile(path)) {
-                return Optional.empty();
-            }
-            return Optional.of(decode(readBounded(path)));
+            var payload = cache.load(path, containerId.toString());
+            return payload.isEmpty() ? Optional.empty() : Optional.of(decode(payload.get()));
         } catch (IOException | RuntimeException invalid) {
             YesSteveModel.LOGGER.debug("Ignoring invalid preview cache entry {}", path, invalid);
             return Optional.empty();
@@ -68,14 +66,7 @@ public final class PreviewStore {
         var expected = preview.bytes();
         var target = previewPath(containerId);
         try {
-            cache.materializeReplacing("preview", containerId.toString(), target,
-                    path -> {
-                        try {
-                            return Arrays.equals(readBounded(path), expected);
-                        } catch (IOException invalid) {
-                            return false;
-                        }
-                    }, path -> Files.write(path, expected));
+            cache.replace(target, containerId.toString(), expected);
         } catch (IOException | RuntimeException failure) {
             YesSteveModel.LOGGER.warn(
                     "Failed to persist usable preview cache entry {}", target, failure);
@@ -145,14 +136,6 @@ public final class PreviewStore {
     private static void validateStoredSize(int size) throws IOException {
         if (size <= 0 || size > MAX_STORED_BYTES) {
             throw new IOException("Preview encoded size exceeds its bound");
-        }
-    }
-
-    private static byte[] readBounded(Path path) throws IOException {
-        try (var input = Files.newInputStream(path)) {
-            var bytes = input.readNBytes(MAX_STORED_BYTES + 1);
-            validateStoredSize(bytes.length);
-            return bytes;
         }
     }
 

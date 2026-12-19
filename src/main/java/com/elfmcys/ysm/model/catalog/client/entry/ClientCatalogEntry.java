@@ -1,5 +1,6 @@
 package com.elfmcys.ysm.model.catalog.client.entry;
 
+import com.elfmcys.ysm.format.schema.model.views.ModelInfoView;
 import com.elfmcys.ysm.model.catalog.snapshot.CatalogAccess;
 import com.elfmcys.ysm.model.catalog.snapshot.CatalogEntry;
 import com.elfmcys.ysm.model.catalog.content.ModelContent;
@@ -30,6 +31,18 @@ public record ClientCatalogEntry(CatalogEntry entry, ModelContent content,
 
     public String displayPath() {
         return entry.path().value();
+    }
+
+    public ModelInfoView info() {
+        return displayRepresentation().view().getMetadata();
+    }
+
+    public String localized(String locale, String key, String fallback) {
+        return info().translateOr(key, locale, fallback);
+    }
+
+    public String defaultTexture() {
+        return displayRepresentation().view().defaultPlayerVariant();
     }
 
     public boolean builtin() {

@@ -57,7 +57,27 @@ public abstract class GeoReplacedEntityRenderer<TEntity extends EntityLivingBase
             return;
         final TEntity entity = animatableEntity.getEntity();
         var mc = Minecraft.getMinecraft();
-        var data = animatableEntity.update(partialTick);
+        if (animatableEntity.usesSceneRenderer()) animatableEntity.checkModelUpdate();
+        boolean scene = animatableEntity.usesSceneRenderer();
+        if (scene && mc.player != null) {
+            boolean visible = isVisible(entity);
+            if (visible || !entity.isInvisibleToPlayer(mc.player)) {
+                GlStateManager.pushMatrix();
+                try {
+                    renderLivingAt(entity, x, y, z);
+                    float yaw = entity.prevRenderYawOffset + partialTick * net.minecraft.util.math.MathHelper.wrapDegrees(
+                            entity.renderYawOffset - entity.prevRenderYawOffset);
+                    applyRotations(entity, entity.ticksExisted + partialTick, yaw, partialTick);
+                    GlStateManager.translate(0, .01f, 0);
+                    com.elfmcys.ysm.client.renderer.SceneEntityRenderer.render(animatableEntity, partialTick, !visible);
+                } catch (java.io.IOException | RuntimeException failure) {
+                    YesSteveModel.LOGGER.warn("Failed to draw scene {}", animatableEntity.getModelId(), failure);
+                } finally {
+                    GlStateManager.popMatrix();
+                }
+            }
+        }
+        var data = scene ? null : animatableEntity.update(partialTick);
         if (data != null) {
             data.packedLight = data.ctx.nativeType() == RenderContextType.GUI
                     ? 0x7FFF7FFF

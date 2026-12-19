@@ -2,6 +2,7 @@ package com.elfmcys.ysm.model.resource.client;
 
 import com.elfmcys.ysm.format.schema.model.views.ModelInfoView;
 import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import com.elfmcys.ysm.util.UnsafeUtil;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.resources.ResourceLocation;
@@ -39,7 +40,7 @@ class ModelRenderTargetTextureBindingTest {
 
     private static ModelRenderTarget target() throws Exception {
         var bytes = new byte[Hash256.SIZE];
-        return new ModelRenderTarget(new Hash256(bytes), "test", new RenderTargetResources() {},
+        return new ModelRenderTarget(new ModelFileIdentity(new Hash256(bytes), new Hash256(bytes)), "test", new RenderTargetResources() {},
                 (CommonAsset) UnsafeUtil.getUnsafe().allocateInstance(CommonAsset.class),
                 (ModelInfoView) UnsafeUtil.getUnsafe().allocateInstance(ModelInfoView.class));
     }

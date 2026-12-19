@@ -93,7 +93,7 @@ class ModelSessionProtoContractTest {
         assertFields(source, "ResourceTransferFailure", "uint64 data_transfer_id = 1;",
                 "ResourceFailureReason reason = 2;");
         assertFields(source, "SelectModelRequest", "bytes model_id = 1;",
-                "bool intrinsic_default = 2;", "string texture_id = 3;");
+                "bool intrinsic_default = 2;", "string texture_id = 3;", "bytes container_id = 4;");
         assertFields(source, "SelectModelResult", "SelectionStatus status = 1;");
         assertFields(source, "MetadataPrefixFragment", "uint64 data_transfer_id = 1;",
                 "bytes container_id = 2;", "uint32 sequence = 3;",

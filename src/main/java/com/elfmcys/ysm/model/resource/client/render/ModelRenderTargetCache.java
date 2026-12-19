@@ -332,11 +332,14 @@ public final class ModelRenderTargetCache implements AutoCloseable {
     public void close() {
         var cancellations = new ArrayList<Flight>();
         var queued = new ArrayList<Completion>();
+        var retainedTargets = Collections.newSetFromMap(
+                new IdentityHashMap<ModelRenderTarget, Boolean>());
         synchronized (lock) {
             if (closed) {
                 return;
             }
             closed = true;
+            ready.values().forEach(entry -> retainedTargets.add(entry.target));
             ready.clear();
             unused.clear();
             cancellations.addAll(pending.values());
@@ -351,9 +354,23 @@ public final class ModelRenderTargetCache implements AutoCloseable {
         cancellations.forEach(flight -> flight.cancel(
                 new CancellationException("Resource owner was closed")));
         queued.forEach(completion -> {
-            if (completion.guard != null && completion.guard.claim()) {
-                rejectCandidate(((ModelRenderTargetLoader.LoadResult.Ready)
-                        completion.outcome).candidate());
+            if (completion.guard != null && completion.guard.claim()
+                    && completion.outcome
+                    instanceof ModelRenderTargetLoader.LoadResult.Ready loaded) {
+                rejectCandidate(loaded.candidate());
+            }
+        });
+        // The cache owns every ready target, including targets currently
+        // leased by callers.  Clearing the maps without closing them leaked
+        // GPU textures and native model buffers during client shutdown or
+        // session replacement.  Lease cleanup remains idempotent after this
+        // eager owner-side release.
+        retainedTargets.forEach(target -> {
+            try {
+                rejectedTargetCloser.accept(target);
+            } catch (Throwable failure) {
+                contractViolationReporter.accept(new IllegalStateException(
+                        "Failed to dispose cached render target", failure));
             }
         });
     }
@@ -424,14 +441,25 @@ public final class ModelRenderTargetCache implements AutoCloseable {
             throw new IllegalStateException(
                     "Unused model target limit cannot be negative");
         }
+        var evicted = new ArrayList<ModelRenderTarget>();
         synchronized (lock) {
             while (unused.size() > limit) {
                 var iterator = unused.entrySet().iterator();
                 var eldest = iterator.next();
                 iterator.remove();
-                ready.remove(eldest.getKey(), eldest.getValue());
+                if (ready.remove(eldest.getKey(), eldest.getValue())) {
+                    evicted.add(eldest.getValue().target);
+                }
             }
         }
+        evicted.forEach(target -> {
+            try {
+                rejectedTargetCloser.accept(target);
+            } catch (Throwable failure) {
+                contractViolationReporter.accept(new IllegalStateException(
+                        "Failed to dispose evicted render target", failure));
+            }
+        });
     }
 
     private ResourceLeaseImpl ownedLease(ResourceLease lease) {
@@ -442,14 +470,25 @@ public final class ModelRenderTargetCache implements AutoCloseable {
     }
 
     private void enqueueRelease(LeaseState state) {
-        releases.add(state);
+        // A lease may be closed by Cleaner or by a late completion after the
+        // cache itself has already shut down.  Do not leave such states in a
+        // queue that can no longer be drained; the target owner has already
+        // been disposed by close().  The lock also linearizes this with the
+        // close() drain, so a state is detached exactly once.
+        synchronized (lock) {
+            if (closed) {
+                state.detach();
+            } else {
+                releases.add(state);
+            }
+        }
     }
 
     private void start(Flight flight, Loader loader, boolean requiredBootstrap,
                        Executor terminalOwner) {
         final CompletableFuture<ModelRenderTargetLoader.LoadResult> loading;
         try {
-            loading = loader.load(flight::cancelled);
+            loading = loader.load(flight);
             if (loading == null) {
                 acceptOrEnqueue(flight, null,
                         new NullPointerException("Resource loader returned a null future"),
@@ -463,14 +502,10 @@ public final class ModelRenderTargetCache implements AutoCloseable {
             }
             return;
         }
-        var cancellation = flight.guard(() -> loading.cancel(false));
-        if (cancellation == null) {
-            return;
-        }
-        loading.whenComplete((outcome, error) -> {
-            cancellation.close();
-            acceptOrEnqueue(flight, outcome, error, requiredBootstrap, terminalOwner);
-        });
+        // Loaders observe the flight cancellation signal. Keep consuming its terminal result
+        // so the candidate guard can dispose anything prepared during cancellation.
+        loading.whenComplete((outcome, error) ->
+                acceptOrEnqueue(flight, outcome, error, requiredBootstrap, terminalOwner));
     }
 
     private void acceptOrEnqueue(Flight flight,
@@ -520,7 +555,7 @@ public final class ModelRenderTargetCache implements AutoCloseable {
                                 ModelRenderTargetLoader.LoadResult outcome,
                                 Throwable error) {
         if (error != null) {
-            if (!(error instanceof CancellationException && flight.cancelled())) {
+            if (!(error instanceof CancellationException && flight.getAsBoolean())) {
                 finishContractViolation(flight, error);
             }
         } else if (outcome instanceof ModelRenderTargetLoader.LoadResult.Ready loaded) {
@@ -632,9 +667,14 @@ public final class ModelRenderTargetCache implements AutoCloseable {
                 "Model render target loader contract violation", error);
     }
 
+    public interface LoadCancellation extends BooleanSupplier {
+        /** Only register tickets whose producer handles disposal after cancellation. */
+        void cancelTicketOnRelease(CompletableFuture<?> ticket);
+    }
+
     @FunctionalInterface
     public interface Loader {
-        CompletableFuture<ModelRenderTargetLoader.LoadResult> load(BooleanSupplier cancelled);
+        CompletableFuture<ModelRenderTargetLoader.LoadResult> load(LoadCancellation cancelled);
     }
 
     @FunctionalInterface
@@ -752,7 +792,7 @@ public final class ModelRenderTargetCache implements AutoCloseable {
         }
     }
 
-    private static final class Flight {
+    private static final class Flight implements LoadCancellation {
         private final ResourceKey key;
         private final ResourceRequest request;
         private final CurrentLookup currentLookup;
@@ -779,7 +819,12 @@ public final class ModelRenderTargetCache implements AutoCloseable {
             this.workOwner = workOwner;
         }
 
-        private boolean cancelled() {
+        @Override public void cancelTicketOnRelease(CompletableFuture<?> ticket) {
+            var registration = guard(() -> ticket.cancel(false));
+            if (registration != null) ticket.whenComplete((ignored, error) -> registration.close());
+        }
+
+        @Override public boolean getAsBoolean() {
             return cancelled;
         }
 

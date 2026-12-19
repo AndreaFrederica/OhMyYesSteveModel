@@ -94,6 +94,20 @@ class ModelSessionContractTest {
     }
 
     @Test
+    void matchingRevisionCannotActivateDifferentCollectionAuthority() {
+        var model = record(1, "one", CatalogAccess.PUBLIC);
+        var client = activeClient(model);
+        var ticket = client.activationTicket();
+        var authority = ticket.snapshot().publication();
+        var changed = authority.withCollections(Set.of(hash(1)), authority.packs(), authority.defaultAnimations());
+        var incoming = new ActivationSnapshot(changed, ticket.snapshot().entries());
+
+        assertThrows(IllegalArgumentException.class, () -> client.publishActivation(ticket.revision(), incoming));
+        assertSame(ticket.revision(), client.revision());
+        assertSame(ticket.snapshot(), client.activationSnapshot().orElseThrow());
+    }
+
+    @Test
     void catalogDeltaRetainsReadyTupleAndMakesNewContentPending() {
         var first = record(1, "first", CatalogAccess.PUBLIC);
         var second = record(2, "second", CatalogAccess.PUBLIC);
@@ -169,6 +183,22 @@ class ModelSessionContractTest {
 
         assertTrue(client.onServerHello(version, false).isEmpty());
         assertEquals(ClientModelSession.State.INTRINSIC_DEFAULT_ONLY, client.state());
+    }
+
+    @Test
+    void activeHelloReplayIsIgnoredButChangedOfferInvalidatesActivationTickets() {
+        var client = new ClientModelSession(SessionMode.AUTO, true, CatalogSnapshot.empty());
+        var version = ProtocolVersion.TRANSPORT_VERSION;
+        assertTrue(client.onServerHello(version, true).orElseThrow().accepted());
+        client.publishFull(new com.elfmcys.ysm.model.session.client.state.RemotePublicationSnapshot(
+                java.util.Map.of(), java.util.Set.of(), java.util.List.of(), java.util.Map.of()));
+        var ticket = client.activationTicket();
+
+        assertTrue(client.onServerHello(version, true).isEmpty());
+        assertSame(ticket.revision(), client.revision());
+        assertTrue(client.onServerHello(version, false).isEmpty());
+        assertEquals(ClientModelSession.State.INTRINSIC_DEFAULT_ONLY, client.state());
+        assertFalse(client.publishActivation(ticket.revision(), ticket.snapshot()));
     }
 
     @Test
@@ -293,6 +323,26 @@ class ModelSessionContractTest {
         assertEquals(Set.of(hash(2)), session.grants());
         assertEquals(new Selection.Model(hash(2)), session.selection());
         assertSame(transition.current(), session.authority());
+    }
+
+    @Test
+    void metadataFenceFollowsEntryMembershipNotChunkPermissions() {
+        var catalog = snapshot(record(2, "auth", CatalogAccess.AUTHORIZED));
+        var session = new ServerModelSession(() -> catalog, false);
+        assertTrue(session.activate());
+        session.commitCatalog(catalog);
+        var metadata = session.metadataRevision();
+        var chunks = session.publicationRevision();
+        session.setGrants(Set.of(hash(2)));
+        assertSame(metadata, session.metadataRevision());
+        assertNotSame(chunks, session.publicationRevision());
+        session.commitCatalog(catalog, Set.of());
+        assertSame(metadata, session.metadataRevision());
+        session.commitCatalog(snapshot(record(2, "renamed", CatalogAccess.AUTHORIZED)));
+        assertNotSame(metadata, session.metadataRevision());
+        var last = session.metadataRevision();
+        session.close();
+        assertNotSame(last, session.metadataRevision());
     }
 
     @Test

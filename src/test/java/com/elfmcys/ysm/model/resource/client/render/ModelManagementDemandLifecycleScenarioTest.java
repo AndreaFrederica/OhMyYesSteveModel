@@ -608,7 +608,7 @@ class ModelManagementDemandLifecycleScenarioTest {
 
     private static ModelRenderTarget closeableTarget(Hash256 modelId, String targetId)
             throws InstantiationException {
-        return new ModelRenderTarget(modelId, targetId, new RenderTargetResources() { },
+        return new ModelRenderTarget(new ModelFileIdentity(modelId, modelId), targetId, new RenderTargetResources() { },
                 (CommonAsset) UnsafeUtil.getUnsafe().allocateInstance(CommonAsset.class),
                 (ModelInfoView) UnsafeUtil.getUnsafe().allocateInstance(ModelInfoView.class));
     }

@@ -435,7 +435,7 @@ class RemoteModelStoreTest {
     }
 
     @Test
-    void corruptRequiredChunksAreRefetchedBeforeOneWorkerLoad() throws Exception {
+    void corruptRequiredChunksAreRefetchedAndPublishedBeforeConsumption() throws Exception {
         var store = new RemoteModelStore(temp);
         var remote = commitMetadata(store);
         for (var chunk : lazyChunks()) {
@@ -477,7 +477,7 @@ class RemoteModelStoreTest {
                     }).join();
 
             assertTrue(result);
-            assertEquals(2, submitted.get());
+            assertEquals(3, submitted.get()); // probe, shared verification/publication, subscriber load
             assertEquals("remote-refetch-worker", fetchThread.get());
             assertEquals("remote-refetch-worker", loadThread.get());
             assertFalse(requested.get().isEmpty());
@@ -485,6 +485,51 @@ class RemoteModelStoreTest {
         } finally {
             worker.shutdownNow();
             store.close();
+        }
+    }
+
+    @Test
+    void concurrentSubscribersShareOnePublicationButNotWritableBuffers() throws Exception {
+        var moves = new AtomicInteger();
+        try (var store = new RemoteModelStore(temp, (staged, target) -> {
+            AtomicSharedCache.moveCommitted(staged, target);
+            moves.incrementAndGet();
+        }, ignored -> {})) {
+            var remote = commitMetadata(store);
+            moves.set(0);
+            var selected = selection();
+            var network = new CompletableFuture<Void>();
+            var requested = new AtomicReference<List<AssetContainerView.ChunkInfo>>();
+            RemoteChunkFetcher fetcher = (identity, chunks, receiver) -> {
+                assertTrue(requested.compareAndSet(null, chunks));
+                try {
+                    for (var chunk : chunks) receiver.accept(chunk, ArrayBuffer.borrow(storedBytes(chunk)));
+                } catch (IOException failure) {
+                    return CompletableFuture.failedFuture(failure);
+                }
+                return network;
+            };
+            java.util.function.Supplier<CompletableFuture<Boolean>> subscribe = () -> remote.loadRenderTarget(
+                    () -> false, selected.targetId, selected.texture, fetcher, Runnable::run, prepared -> {
+                        verifyChunks(prepared, requested.get());
+                        var first = requested.get().getFirst();
+                        try (var value = prepared.chunks().readStoredVerified(first, BufferType.ARRAY)) {
+                            var data = value.nio();
+                            data.put(0, (byte) ~data.get(0));
+                        } catch (IOException failure) {
+                            throw new CompletionException(failure);
+                        }
+                        verifyChunks(prepared, requested.get());
+                        return true;
+                    });
+            var a = subscribe.get();
+            var b = subscribe.get();
+            assertEquals(0, moves.get());
+            network.complete(null);
+            assertTrue(a.join());
+            assertTrue(b.join());
+            assertEquals(requested.get().size(), moves.get());
+            verifyChunks(remote, requested.get());
         }
     }
 

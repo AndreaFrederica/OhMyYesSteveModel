@@ -15,6 +15,7 @@ import com.elfmcys.ysm.model.domain.ModelPath;
 import com.elfmcys.ysm.model.domain.ModelRepresentation;
 import com.elfmcys.ysm.model.resource.server.ServerChunkRuntime;
 import com.elfmcys.ysm.model.session.server.ServerModelSession;
+import com.elfmcys.ysm.network.frame.OutboundFrame;
 import com.elfmcys.ysm.model.storage.ManagedContainer;
 import com.elfmcys.ysm.model.storage.ModelHashing;
 import com.elfmcys.ysm.model.storage.PreviewStore;
@@ -146,6 +147,7 @@ public final class ServerAssetTransfers implements AutoCloseable {
         if (begin != Begin.ACCEPTED) {
             return begin == Begin.CLOSED;
         }
+        var revision = owner.metadataRevision();
         if (!readyForDistribution()) {
             fail(decoded.transferId, invalidRequest());
             return true;
@@ -181,7 +183,7 @@ public final class ServerAssetTransfers implements AutoCloseable {
             return true;
         }
 
-        var lease = register(decoded.transferId);
+        var lease = register(decoded.transferId, () -> owner.metadataRevision() == revision);
         if (lease == null) {
             if (!isClosed()) {
                 fail(decoded.transferId, busy());
@@ -226,6 +228,7 @@ public final class ServerAssetTransfers implements AutoCloseable {
         if (begin != Begin.ACCEPTED) {
             return begin == Begin.CLOSED;
         }
+        var revision = owner.publicationRevision();
         if (!readyForDistribution()) {
             fail(decoded.transferId, invalidRequest());
             return true;
@@ -261,7 +264,7 @@ public final class ServerAssetTransfers implements AutoCloseable {
                                 .setName(requested.name).setOffset(offset)
                                 .setFinalFragment(last).build()));
             }
-            var lease = register(decoded.transferId);
+            var lease = register(decoded.transferId, () -> owner.publicationRevision() == revision);
             if (lease == null) {
                 if (!isClosed()) {
                     fail(decoded.transferId, busy());
@@ -290,6 +293,7 @@ public final class ServerAssetTransfers implements AutoCloseable {
         if (begin != Begin.ACCEPTED) {
             return begin == Begin.CLOSED;
         }
+        var revision = owner.publicationRevision();
         if (!readyForDistribution()) {
             fail(decoded.transferId, invalidRequest());
             return true;
@@ -326,7 +330,7 @@ public final class ServerAssetTransfers implements AutoCloseable {
             return true;
         }
 
-        var lease = register(decoded.transferId);
+        var lease = register(decoded.transferId, () -> owner.publicationRevision() == revision);
         if (lease == null) {
             if (!isClosed()) {
                 fail(decoded.transferId, busy());
@@ -837,7 +841,9 @@ public final class ServerAssetTransfers implements AutoCloseable {
 
     private SubmitResult submit(TransferLease lease,
                                 List<? extends CancellablePacket> packets) {
-        List<CancellablePacket> owned = List.copyOf(packets);
+        List<CancellablePacket> owned = packets.stream()
+                .<CancellablePacket>map(packet -> new AuthorizedPacket(packet, lease.stillAuthorized))
+                .toList();
         final SubmitResult result;
         synchronized (this) {
             if (active.get(lease.transferId) != lease
@@ -913,11 +919,11 @@ public final class ServerAssetTransfers implements AutoCloseable {
         return Begin.ACCEPTED;
     }
 
-    private synchronized TransferLease register(long transferId) {
+    private synchronized TransferLease register(long transferId, BooleanSupplier stillAuthorized) {
         if (closed || active.size() >= MAX_ACTIVE_TRANSFERS) {
             return null;
         }
-        var lease = new TransferLease(transferId);
+        var lease = new TransferLease(transferId, stillAuthorized);
         if (active.putIfAbsent(transferId, lease) != null) {
             throw new IllegalStateException("Distribution transfer id was already active");
         }
@@ -1303,6 +1309,38 @@ public final class ServerAssetTransfers implements AutoCloseable {
             implements OwnerEvent {
     }
 
+    /** No worker-to-session lock inversion: read only the immutable volatile fence.
+     * A superseded request must fail explicitly so its receiver does not wait forever. */
+    private final class AuthorizedPacket implements CancellablePacket {
+        private final CancellablePacket delegate;
+        private final BooleanSupplier stillAuthorized;
+
+        AuthorizedPacket(CancellablePacket delegate, BooleanSupplier stillAuthorized) {
+            this.delegate = delegate;
+            this.stillAuthorized = stillAuthorized;
+        }
+
+        public int fragmentCount() { return delegate.fragmentCount(); }
+        public long estimateFrameBytes(int index) { return delegate.estimateFrameBytes(index); }
+        public boolean isCancelled() { return delegate.isCancelled(); }
+        public void cancel() { delegate.cancel(); }
+        public void close() { delegate.close(); }
+        public void productionFailed(RuntimeException error) { delegate.productionFailed(error); }
+        public OutboundFrame buildFragment(int index) {
+            requireCurrent();
+            var frame = delegate.buildFragment(index);
+            if (!stillAuthorized.getAsBoolean()) {
+                frame.close();
+                throw new java.util.concurrent.CancellationException("Distribution authority changed");
+            }
+            return frame;
+        }
+        private void requireCurrent() {
+            if (!stillAuthorized.getAsBoolean())
+                throw new java.util.concurrent.CancellationException("Distribution authority changed");
+        }
+    }
+
     private final class TransferLease {
         private final long transferId;
         private List<CancellablePacket> packets;
@@ -1311,7 +1349,10 @@ public final class ServerAssetTransfers implements AutoCloseable {
         private int remaining;
         private LeaseState state;
 
-        private TransferLease(long transferId) {
+        private final BooleanSupplier stillAuthorized;
+
+        private TransferLease(long transferId, BooleanSupplier stillAuthorized) {
+            this.stillAuthorized = stillAuthorized;
             this.transferId = transferId;
             packets = List.of();
             acquisitions = List.of();

@@ -35,6 +35,7 @@ public final class CustomGuiPlayerEntity extends CustomPlayerEntity implements I
     public void reset() {
         guiAnimationInfo.setFocus("");
         guiAnimationInfo.setPreview("");
+        requestedClip = "";
         guiAnimationInfo.setHover("");
         allowEmitting = false;
         super.reset();
@@ -100,6 +101,15 @@ public final class CustomGuiPlayerEntity extends CustomPlayerEntity implements I
     @Override
     protected @NotNull HumanoidResourceHolder createResourceHolder(ResourceLease lease, boolean isFallback) {
         return new HumanoidResourceHolder(lease, isFallback);
+    }
+
+    private String requestedClip = "";
+    public void sceneClip(String id) { requestedClip = id; }
+    public boolean prepareScenePreview(com.elfmcys.ysm.client.renderer.GeneralMeshInstance instance)
+            throws java.io.IOException {
+        if (entity instanceof FakePlayer fake && !fake.updateClientLevel()) return false;
+        instance.previewClip(requestedClip);
+        return true;
     }
 
     private static class FakePlayer extends AbstractClientPlayer {

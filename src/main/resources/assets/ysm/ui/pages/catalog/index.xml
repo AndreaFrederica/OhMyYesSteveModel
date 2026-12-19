@@ -1,0 +1,29 @@
+<mui:container xmlns:mui="urn:mui" xmlns:ysm="urn:ysm" id="catalog">
+    <mui:container id="rail"/>
+    <ysm:tool action="folder"/>
+    <ysm:tool action="download"/>
+    <ysm:tool action="settings"/>
+    <ysm:tool action="close"/>
+    <ysm:tool action="all"/>
+    <ysm:tool action="auth"/>
+    <ysm:tool action="star"/>
+    <ysm:tool action="not_star"/>
+    <ysm:tool action="ids"/>
+    <ysm:tool action="detail"/>
+    <mui:text-field id="search" max-length="96" update-on-change="true"/>
+    <ysm:tool action="back"/>
+    <mui:text id="path" scale="0.9"/>
+    <!-- Native renderers use the resolved grid and player viewports. -->
+    <mui:container id="grid"/>
+    <mui:text id="empty"/>
+    <mui:container id="player"/>
+    <mui:container id="favorite"/>
+    <mui:container id="footer"/>
+    <ysm:tool action="previous_texture"/>
+    <ysm:tool action="next_texture"/>
+    <ysm:tool action="info"/>
+    <ysm:tool action="preview"/>
+    <ysm:tool action="prev"/>
+    <mui:text id="counter" scale="0.9"/>
+    <ysm:tool action="next"/>
+</mui:container>

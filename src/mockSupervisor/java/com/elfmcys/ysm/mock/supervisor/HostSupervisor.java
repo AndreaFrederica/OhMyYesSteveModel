@@ -44,7 +44,7 @@ public final class HostSupervisor {
     private final Path project;
     private final Path evidenceRoot;
     private final String javaRevision;
-    private final Path nativeLibrary;
+    private final Path runtimeLibrary;
     private final int implementationRevision;
     private final Path serverScript;
     private final Path clientAScript;
@@ -58,13 +58,13 @@ public final class HostSupervisor {
 
     private HostSupervisor(String[] args) {
         if (args.length != 8) {
-            throw new IllegalArgumentException("Expected project, evidence, revision, native, "
+            throw new IllegalArgumentException("Expected project, evidence, revision, runtime, "
                     + "implementation revision and three launch scripts");
         }
         project = Path.of(args[0]).toAbsolutePath().normalize();
         evidenceRoot = Path.of(args[1]).toAbsolutePath().normalize();
         javaRevision = args[2];
-        nativeLibrary = Path.of(args[3]).toAbsolutePath().normalize();
+        runtimeLibrary = Path.of(args[3]).toAbsolutePath().normalize();
         implementationRevision = Integer.parseInt(args[4]);
         serverScript = Path.of(args[5]).toAbsolutePath().normalize();
         clientAScript = Path.of(args[6]).toAbsolutePath().normalize();
@@ -106,7 +106,7 @@ public final class HostSupervisor {
                 scenario.complete(new ScenarioEvidence.Verdict(
                         outcome, observations, mismatches, diagnosticCounts,
                         "Windows 11, Forge 47.4.3, Minecraft 1.20.1 and the configured "
-                                + "native library only; shader packs, other GPUs, long soak and "
+                                + "V2 runtime JAR only; shader packs, other GPUs, long soak and "
                                 + "physical GPU/RSS reclamation were not run."));
             }
         }
@@ -114,22 +114,22 @@ public final class HostSupervisor {
     }
 
     private void openEvidence() throws Exception {
-        requireFile(nativeLibrary, "native library");
+        requireFile(runtimeLibrary, "V2 runtime JAR");
         requireFile(serverScript, "server launch script");
         requireFile(clientAScript, "client A launch script");
         requireFile(clientBScript, "client B launch script");
-        var nativeRevision = gitRevision(nativeLibrary.getParent());
+        var spmRevision = RuntimeCandidateIdentity.load(runtimeLibrary).revision();
         var configuration = Map.of(
                 "forge", "47.4.3",
                 "minecraft", "1.20.1",
-                "nativeLibrarySha256", sha256(nativeLibrary),
+                "runtimeLibrarySha256", sha256(runtimeLibrary),
                 "scenario", "thin-host-adapter-conformance",
                 "task", "modelManagementMockForge");
         var metadata = new EvidenceRun.Metadata(
                 new EvidenceRun.Revisions(3, 3, 2, implementationRevision),
                 Map.of("docs", "9d42e4013b52c4c6f18b6e56a0d50920251ab8dc",
                         "java", javaRevision,
-                        "native", nativeRevision),
+                        "spmCore", spmRevision),
                 configuration,
                 Map.of("arch", System.getProperty("os.arch"),
                         "java", System.getProperty("java.version"),
@@ -166,7 +166,7 @@ public final class HostSupervisor {
                 "pagePackDescriptor", sha256(fixtureRoot.resolve("ysm-pack.json")),
                 "public", treeHash(fixtureRoot.resolve("1_alex"))));
         input.put("isolated", true);
-        input.put("nativeLibrarySha256", sha256(nativeLibrary));
+        input.put("runtimeLibrarySha256", sha256(runtimeLibrary));
         input.put("roles", List.of("server", "client-a", "client-b"));
         input.put("usernames", List.of("YsmHostA", "YsmHostB"));
         return EvidenceJson.canonicalBytes(input);
@@ -227,7 +227,7 @@ public final class HostSupervisor {
         var pageCover = send(clientA, "08-page-cover", "page-pack-cover",
                 Map.of("hierarchy", PAGE_PACK));
         expect(pageCover, "facts.batchClosed", true);
-        expect(pageCover, "facts.nativeImageDecode", true);
+        expect(pageCover, "facts.runtimeImageDecode", true);
         expect(pageCover, "facts.pageAsset", "remote-pack-cover");
         expect(pageCover, "facts.renderThread", true);
         expect(pageCover, "facts.textureReleased", true);
@@ -590,21 +590,7 @@ public final class HostSupervisor {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static String gitRevision(Path start) throws Exception {
-        for (var candidate = start; candidate != null; candidate = candidate.getParent()) {
-            if (!Files.exists(candidate.resolve(".git"))) {
-                continue;
-            }
-            var process = new ProcessBuilder("git", "-C", candidate.toString(),
-                    "rev-parse", "HEAD").redirectErrorStream(true).start();
-            var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8)
-                    .strip();
-            if (process.waitFor() == 0 && !output.isBlank()) {
-                return output;
-            }
-        }
-        return "unavailable-local-native-revision";
-    }
+
 
     private static void requireFile(Path path, String label) throws IOException {
         if (!Files.isRegularFile(path)) {

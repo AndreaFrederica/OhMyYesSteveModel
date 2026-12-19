@@ -1,16 +1,16 @@
 [{
     "modid": "ysm",
-    "name": "Yes Steve Model",
+    "name": "Oh My Yes Steve Model",
     "version": "${mod_version}",
     "mcversion": "1.12.2",
-    "description": "A mod based on GeckoLib that modifies the player model",
-    "authorList": ["YS Group", "TartaricAcid", "TomatoPuddin", "AryochiL"],
+    "description": "Oh My Yes Steve Model for Minecraft 1.12.2 (Cleanroom) — supports YSM, CPM, MMD (PMX/PMD/VMD/VPD/PMM), VRM/VRMA, FBX, glTF/GLB, Blockbench, Figura, V3D and Bedrock models via OhMyYSMLib V2.",
+    "authorList": ["YS Group", "TartaricAcid", "TomatoPuddin", "AryochiL", "AndreaFrederica"],
     "credits": "bernie-g (GeckoLib), fadookie (mclib), TT432 & SQwatermark (helped me solve many difficult problems)",
-    "url": "https://ysm.cfpa.team/",
+    "url": "https://github.com/AndreaFrederica/OhMyYesSteveModel",
     "updateJSON": "",
-    "logoFile": "ysm.png",
+    "logoFile": "oh-my-ysm.png",
     "modProperties": {
-        "license": "Apache-2.0",
+        "license": "Apache-2.0 (code); proprietary icons, see LICENSE-ARTWORK.md",
         "issueTrackerUrl": "https://github.com/YesSteveModel/YSM-Wiki-Issues/issues"
     }
 }]

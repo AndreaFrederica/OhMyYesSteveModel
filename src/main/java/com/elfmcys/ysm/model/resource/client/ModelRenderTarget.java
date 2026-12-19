@@ -4,6 +4,7 @@ import com.elfmcys.ysm.client.lang.LanguageManager;
 import com.elfmcys.ysm.geckolib3.geo.render.built.GeoModel;
 import com.elfmcys.ysm.format.schema.model.views.ModelInfoView;
 import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import com.elfmcys.ysm.util.CleanerUtil;
 import com.elfmcys.ysm.util.RenderUtil;
 import net.minecraft.client.Minecraft;
@@ -17,19 +18,30 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class ModelRenderTarget implements AutoCloseable {
-    private final Hash256 modelHash;
+    private final ModelFileIdentity identity;
     private final String renderTargetId;
     private final RenderTargetResources targetResources;
     private final CommonAsset assets;
+    private final cc.sirrus.ysmlib.v2.ModelLibrary.CpmAsset cpmAsset;
+
+    public cc.sirrus.ysmlib.v2.ModelLibrary.CpmAsset cpmAsset() { return cpmAsset; }
 
     private final ModelInfoView modelInfo;
     private final CleanupState cleanupState;
     private final Cleaner.Cleanable cleanable;
     private volatile ResourceLocation textureId;
 
-    public ModelRenderTarget(Hash256 modelHash, String renderTargetId, RenderTargetResources targetResources,
+    public ModelRenderTarget(ModelFileIdentity identity, String renderTargetId, RenderTargetResources targetResources,
                              CommonAsset assets, ModelInfoView modelInfo) {
-        this.modelHash = Objects.requireNonNull(modelHash, "modelHash");
+        this(identity, renderTargetId, targetResources, assets, modelInfo, null);
+    }
+
+    public ModelRenderTarget(ModelFileIdentity identity, String renderTargetId, RenderTargetResources targetResources,
+                             CommonAsset assets, ModelInfoView modelInfo, cc.sirrus.ysmlib.v2.ModelLibrary.CpmAsset cpm) {
+        if (cpm != null && !(targetResources instanceof PlayerModelResources))
+            throw new IllegalArgumentException("CPM source requires a player target");
+        this.cpmAsset = cpm;
+        this.identity = Objects.requireNonNull(identity, "identity");
         this.renderTargetId = Objects.requireNonNull(renderTargetId, "renderTargetId");
         this.targetResources = Objects.requireNonNull(targetResources, "targetResources");
         this.assets = Objects.requireNonNull(assets, "assets");
@@ -39,7 +51,11 @@ public final class ModelRenderTarget implements AutoCloseable {
     }
 
     public Hash256 modelHash() {
-        return modelHash;
+        return identity.modelId();
+    }
+
+    public ModelFileIdentity identity() {
+        return identity;
     }
 
     public String renderTargetId() {
@@ -48,6 +64,17 @@ public final class ModelRenderTarget implements AutoCloseable {
 
     public PlayerModelResources playerResources() {
         return targetResources instanceof PlayerModelResources player ? player : null;
+    }
+
+    public boolean isPlayerTarget() {
+        return playerResources() != null || spmResources() != null || generalMeshResources() != null;
+    }
+
+    public String playerVariant() {
+        if (spmResources() != null) return spmResources().variant();
+        if (generalMeshResources() != null) return com.elfmcys.ysm.model.domain.RenderTargetIds.GENERAL_MESH_VARIANT;
+        if (playerResources() != null) return playerResources().defaultTextureName();
+        throw new IllegalStateException("Not a player target: " + renderTargetId);
     }
 
     public CommonAsset assets() {
@@ -91,6 +118,14 @@ public final class ModelRenderTarget implements AutoCloseable {
     @Override
     public void close() {
         cleanable.clean();
+    }
+
+    public com.elfmcys.ysm.client.renderer.SpmRenderResources spmResources() {
+        return targetResources instanceof com.elfmcys.ysm.client.renderer.SpmRenderResources spm ? spm : null;
+    }
+
+    public GeneralMeshModelResources generalMeshResources() {
+        return targetResources instanceof GeneralMeshModelResources mesh ? mesh : null;
     }
 
     private static final class CleanupState {
@@ -141,6 +176,12 @@ public final class ModelRenderTarget implements AutoCloseable {
                 projectile.animations().close();
             } else if (targetResources instanceof VehicleModelResources vehicle) {
                 vehicle.animations().close();
+            } else if (targetResources instanceof AutoCloseable owned) {
+                try { owned.close(); }
+                catch (Exception error) {
+                    if (releaseFailure == null) releaseFailure = new IllegalStateException("Resource disposal failed", error);
+                    else releaseFailure.addSuppressed(error);
+                }
             }
             var models = Collections.newSetFromMap(new IdentityHashMap<GeoModel, Boolean>());
             if (targetResources instanceof PlayerModelResources player) {

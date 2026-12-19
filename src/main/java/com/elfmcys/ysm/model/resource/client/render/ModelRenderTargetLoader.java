@@ -5,6 +5,11 @@ import com.elfmcys.ysm.client.model.locator.PlayerLocator;
 import com.elfmcys.ysm.format.AssetLoadException;
 import com.elfmcys.ysm.format.schema.file.AssetFileConstant;
 import com.elfmcys.ysm.format.schema.file.ChunkDataSource;
+import com.elfmcys.ysm.model.resource.client.GeneralMeshModelResources;
+import com.elfmcys.ysm.buffer.BufferType;
+import com.elfmcys.ysm.format.schema.model.ModelFileConstant;
+import cc.sirrus.ysmlib.YsmRuntime;
+import cc.sirrus.ysmlib.v2.ModelLibrary.CpmAsset;
 import com.elfmcys.ysm.format.schema.file.PBRImageSources;
 import com.elfmcys.ysm.format.schema.model.ModelFileView;
 import com.elfmcys.ysm.format.schema.model.ModelManifestLookup;
@@ -90,10 +95,34 @@ public final class ModelRenderTargetLoader {
             try {
                 target = view.requireRenderTarget(key.targetId());
                 selectedTexture = ModelManifestLookup.chooseTexture(
-                        view.getManifest(), key.targetId(), key.selectedTexture());
+                        view, key.targetId(), key.selectedTexture());
             } catch (IllegalArgumentException failure) {
                 throw AssetLoadException.content(
                         "Invalid model render target selection", failure);
+            }
+            if (view.schema() != com.elfmcys.ysm.format.schema.model.ModelSchema.MC) {
+                requireActive(cancelled);
+                try (var resources = new ResourceTransaction()) {
+                    var payload = switch (view.schema()) {
+                        case SPM_SOURCE -> resources.own(new com.elfmcys.ysm.client.renderer.SpmRenderResources(
+                                target.openModel(cancelled, chunks, representation.modelId()), selectedTexture, cancelled));
+                        case GENERAL_MESH -> {
+                            var limits = GeneralMeshModelResources.DEFAULT_LIMITS;
+                            yield resources.own(GeneralMeshModelResources.prepare(
+                                    () -> target.readScenePackage(cancelled, chunks, limits), limits, cancelled,
+                                    GeneralSceneCache.get(), event -> {}));
+                        }
+                        case MC -> throw new IllegalStateException("Unexpected MC payload");
+                    };
+                    requireActive(cancelled);
+                    var data = DefaultBuildStage.commonAssets(representation, view, null);
+                    var common = new com.elfmcys.ysm.model.resource.client.CommonAsset(
+                            data.sounds(), new Object2ReferenceOpenHashMap<>(data.userFunctions()),
+                            new Object2ReferenceOpenHashMap<>());
+                    var result = new ModelRenderTarget(representation.identity(), key.targetId(), payload,
+                            common, view.getMetadata());
+                    return new LoadResult.Ready(publishCandidate(cancelled, resources, new ModelCandidate(result, null)));
+                }
             }
             var request = new LoadRequest(representation, view, target,
                     target.textureDescriptor(selectedTexture),
@@ -102,8 +131,11 @@ public final class ModelRenderTargetLoader {
             requireActive(cancelled);
             var definition = request.target().readDefinition(cancelled, chunks);
             var commonStrings = readCommonStrings(cancelled, request.view(), chunks);
-            return new LoadResult.Ready(buildStage.build(
-                    cancelled, new LoadedTarget(request, definition, commonStrings)));
+            var cpm = key.targetId().equals(com.elfmcys.ysm.model.domain.RenderTargetIds.PLAYER)
+                    ? restoreCpmSource(cancelled, representation, view, chunks) : null;
+            requireActive(cancelled);
+            var candidate = buildStage.build(cancelled, new LoadedTarget(request, definition, commonStrings, cpm));
+            return new LoadResult.Ready(candidate);
         } catch (AssetLoadException | CancellationException failure) {
             return failure(failure);
         } catch (IOException failure) {
@@ -112,6 +144,33 @@ public final class ModelRenderTargetLoader {
         } catch (IllegalArgumentException failure) {
             return failure(AssetLoadException.content(
                     "Failed to build model render target", failure));
+        }
+    }
+
+    private static CpmAsset restoreCpmSource(BooleanSupplier cancelled,
+                                          ModelRepresentation representation,
+                                          ModelFileView view,
+                                          ChunkDataSource chunks) throws IOException {
+        var chunk = view.getFileView().getAssetView()
+                .getChunkInfo(ModelFileConstant.CPM_SOURCE_CHUNK_NAME);
+        if (chunk == null) return null;
+        try (var payload = view.getFileView().readPayload(cancelled, chunks,
+                ModelFileConstant.CPM_SOURCE_CHUNK_NAME, BufferType.ARRAY)) {
+            if (!(payload instanceof com.elfmcys.ysm.buffer.ArrayBuffer array)) {
+                throw new IOException("CPM source chunk is not array-backed");
+            }
+            requireActive(cancelled);
+            var bytes = array.array();
+            if (array.arrayOffset() != 0 || bytes.length != array.size()) {
+                bytes = new byte[array.size()];
+                array.nio().get(bytes);
+            }
+            return YsmRuntime.models().restoreCpm(bytes, representation.modelId().bytes(),
+                    view.getMetadata().originVersion(), cancelled);
+        } catch (CancellationException cancelledLoad) {
+            throw cancelledLoad;
+        } catch (RuntimeException failure) {
+            throw AssetLoadException.content("Invalid persisted CPM source", failure);
         }
     }
 
@@ -189,7 +248,7 @@ public final class ModelRenderTargetLoader {
     }
 
     record LoadedTarget(LoadRequest request, ModelData definition,
-                        StringData commonStrings) {
+                        StringData commonStrings, CpmAsset cpm) {
     }
 
     private record DefaultBuildStage(BakedModelCache bakedModels, BakedAnimationCache bakedAnimations,
@@ -209,7 +268,7 @@ public final class ModelRenderTargetLoader {
             requireActive(cancelled);
             return buildNow(cancelled, representation, view, target, textureProto,
                     textureSources, targetId, selectedTexture, definition,
-                    input.commonStrings(), request.defaultModel(), request.cacheOnly(),
+                    input.commonStrings(), input.cpm(), request.defaultModel(), request.cacheOnly(),
                     request.resourceFailures());
         }
 
@@ -218,7 +277,7 @@ public final class ModelRenderTargetLoader {
                                            RenderTargetView target, PBRTextureSet textureProto,
                                            PBRImageSources textureSources, String targetId, String selectedTexture,
                                            ModelData definition,
-                                           StringData commonStrings,
+                                           StringData commonStrings, CpmAsset cpm,
                                            boolean defaultModel,
                                            boolean cacheOnly,
                                            ModelResourceFailures resourceFailures) throws IOException {
@@ -234,12 +293,26 @@ public final class ModelRenderTargetLoader {
                 final RenderTargetData targetData;
                 switch (target.kind()) {
                 case RENDER_TARGET_KIND_PLAYER -> {
-                    var main = resources.own(bakeModel(representation, targetId + "/" + selectedTexture + "/main",
-                            textureHash, geoModel(definition, "main"), textures, target, textureProto,
-                            defaultModel, cacheOnly));
-                    var arm = resources.own(bakeModel(representation, targetId + "/" + selectedTexture + "/arm",
-                            textureHash, geoModel(definition, "arm"), textures, target, textureProto,
-                            defaultModel, cacheOnly));
+                    requireActive(cancelled);
+                    boolean directCpm = cpm != null && definition.geoModels().containsKey(RuntimeGeometryMapper.CPM_SKELETON);
+                    var geometry = geoModel(definition, directCpm ? RuntimeGeometryMapper.CPM_SKELETON : "main");
+                    BakedModelCache.GeometrySource meshSource = directCpm ? () -> {
+                        requireActive(cancelled);
+                        var model = RuntimeGeometryMapper.cpmGeometry(cpm, geometry);
+                        requireActive(cancelled);
+                        return model;
+                    } : null;
+                    var mainKey = targetId + "/" + selectedTexture + "/main";
+                    var main = resources.own(bakeModel(meshSource, representation, mainKey,
+                            textureHash, geometry, textures, target, textureProto, defaultModel, cacheOnly));
+                    requireActive(cancelled);
+                    // The two views have independent bones and lifetimes over one immutable bake.
+                    var arm = resources.own(cpm != null && !definition.geoModels().containsKey("arm")
+                            ? new GeoModel(main.identity(), geometry, main.locatorType(), main.bakedModel().share())
+                            : bakeModel(null, representation, targetId + "/" + selectedTexture + "/arm",
+                                    textureHash, geoModel(definition, "arm"), textures, target,
+                                    textureProto, defaultModel, cacheOnly));
+                    requireActive(cancelled);
                     var mainFiles = new ArrayList<Map.Entry<String, AnimationFile>>();
                     var firstPersonFiles = new ArrayList<Map.Entry<String, AnimationFile>>();
                     for (var file : animationFiles) {
@@ -248,6 +321,7 @@ public final class ModelRenderTargetLoader {
                     var animations = resources.own(loadAnimations(representation, target.descriptor(), targetId,
                             "main", definitionHash, mainFiles, defaultModel,
                             resourceFailures));
+                    requireActive(cancelled);
                     var firstPersonAnimations = resources.own(loadAnimations(representation, target.descriptor(),
                             targetId, "fp_arm", definitionHash, firstPersonFiles,
                             defaultModel, resourceFailures));
@@ -257,7 +331,8 @@ public final class ModelRenderTargetLoader {
                             List.copyOf(controllers.values()));
                 }
                 case RENDER_TARGET_KIND_PROJECTILE, RENDER_TARGET_KIND_VEHICLE -> {
-                    var baked = resources.own(bakeModel(representation, targetId + "/" + selectedTexture,
+                    requireActive(cancelled);
+                    var baked = resources.own(bakeModel(null, representation, targetId + "/" + selectedTexture,
                             textureHash, geoModel(definition, "main"), textures, target, textureProto,
                             defaultModel, cacheOnly));
                     var animations = resources.own(loadAnimations(representation, target.descriptor(), targetId,
@@ -279,7 +354,7 @@ public final class ModelRenderTargetLoader {
                 textures.prepare(cancelled);
                 final ModelRenderTarget targetResult;
                 try {
-                    targetResult = ModelRenderTargetAssembler.build(representation.modelId(), data);
+                    targetResult = ModelRenderTargetAssembler.build(representation.identity(), data, cpm);
                 } catch (IllegalArgumentException error) {
                     throw AssetLoadException.content(
                             "Invalid assembled model render target: " + targetId, error);
@@ -336,13 +411,13 @@ public final class ModelRenderTargetLoader {
             return result;
         }
 
-        private GeoModel bakeModel(ModelRepresentation representation, String resourceName, byte[] textureHash,
+        private GeoModel bakeModel(BakedModelCache.GeometrySource meshSource, ModelRepresentation representation, String resourceName, byte[] textureHash,
                                    com.elfmcys.ysm.proto.mixel.asset.model.data.GeoModel geo,
                                    BakedModelCache.TexturePixelsSupplier texturePixels,
                                    RenderTargetView target,
                                    PBRTextureSet textureProto,
                                    boolean defaultModel, boolean cacheOnly) throws IOException {
-            if (defaultModel) {
+            if (defaultModel && meshSource == null) {
                 return BakedModelCache.bakeResident(geo, resourceName, texturePixels,
                         CURRENT_RAW_UV_VERSION,
                         target.descriptor().settings().forceCulling(),
@@ -352,7 +427,8 @@ public final class ModelRenderTargetLoader {
                 return bakedModels.loadExisting(representation.containerId(),
                         resourceName, textureHash, PlayerLocator.get());
             }
-            return bakedModels.loadOrBake(representation.containerId(),
+            return bakedModels.loadOrBake(meshSource != null ? meshSource : () -> RuntimeGeometryMapper.map(geo),
+                    representation.containerId(),
                     resourceName, textureHash, geo, texturePixels, CURRENT_RAW_UV_VERSION,
                     target.descriptor().settings().forceCulling(), false,
                     hasPbr(textureProto), PlayerLocator.get());
@@ -444,6 +520,10 @@ public final class ModelRenderTargetLoader {
                 throw new IllegalStateException("Model candidate is no longer publishable");
             }
             if (textures == null) {
+                var spm = target.spmResources();
+                if (spm != null) spm.publish(closed::get);
+                var mesh = target.generalMeshResources();
+                if (mesh != null) mesh.publish(closed::get);
                 published = true;
                 return target;
             }

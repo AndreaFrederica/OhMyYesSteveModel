@@ -2,11 +2,11 @@ package com.elfmcys.ysm.client.gui.button;
 
 import com.elfmcys.ysm.YesSteveModel;
 import com.elfmcys.ysm.client.animation.AnimationRegister;
+import com.elfmcys.ysm.client.gui.PreviewAnimationInfo;
 import com.elfmcys.ysm.client.gui.CustomGuiPlayerEntity;
 import com.elfmcys.ysm.model.resource.client.asset.ClientAssetBatch;
 import com.elfmcys.ysm.model.resource.client.AcquireResult;
 import com.elfmcys.ysm.model.resource.client.ModelRenderTarget;
-import com.elfmcys.ysm.model.catalog.client.entry.CatalogModelMetadata;
 import com.elfmcys.ysm.model.catalog.client.entry.ClientCatalogEntry;
 import com.elfmcys.ysm.model.service.ClientModelService;
 import com.elfmcys.ysm.model.resource.client.ResourceLease;
@@ -31,7 +31,6 @@ final class CatalogModelCardState implements AutoCloseable {
     private final ClientModelService service = ClientModelService.instance();
     private final ClientAssetBatch assets;
     private final ClientCatalogEntry entry;
-    private final CatalogModelMetadata metadata;
     private final CustomGuiPlayerEntity entity;
     private final CatalogModelPreviewAnimationState previewAnimations =
             new CatalogModelPreviewAnimationState();
@@ -58,13 +57,12 @@ final class CatalogModelCardState implements AutoCloseable {
     private boolean closed;
 
     CatalogModelCardState(ClientAssetBatch assets, ClientCatalogEntry entry,
-                          CatalogModelMetadata metadata, CustomGuiPlayerEntity entity) {
+                          CustomGuiPlayerEntity entity) {
         this.assets = assets;
         this.entry = entry;
-        this.metadata = metadata;
         this.entity = entity;
         targetState = new TargetState(
-                service.resourceRequest(entry.modelHash(), metadata.defaultTexture()));
+                service.resourceRequest(entry.modelHash(), entry.defaultTexture()));
         requestPresentation();
         tryReady();
         if (!targetState.hasInterest()) {
@@ -221,7 +219,19 @@ final class CatalogModelCardState implements AutoCloseable {
 
     private void applyRenderTarget(ModelRenderTarget nextRenderTarget) {
         entity.reset();
-        entity.updateModelAndTexture(entry.modelHash(), metadata.defaultTexture());
+        entity.updateModelAndTexture(entry.modelHash(), entry.defaultTexture());
+        var spm = nextRenderTarget.spmResources();
+        if (spm != null) {
+            var clips = spm.clips();
+            previewAnimations.configure(PreviewAnimationInfo.defaultClip(nextRenderTarget),
+                    clips.contains(AnimationRegister.HOVER), clips.contains(AnimationRegister.HOVER_FADEOUT),
+                    spm::hoverFadeoutMillis, clips.contains(AnimationRegister.FOCUS));
+            return;
+        }
+        if (nextRenderTarget.generalMeshResources() != null) {
+            previewAnimations.configure("", false, false, () -> 0, false);
+            return;
+        }
         var playerResources = Objects.requireNonNull(nextRenderTarget.playerResources(),
                 "Catalog model card requires a player render target");
         var animations = playerResources.animations();

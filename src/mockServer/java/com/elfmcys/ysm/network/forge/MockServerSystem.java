@@ -1,7 +1,7 @@
 package com.elfmcys.ysm.network.forge;
 
 import com.elfmcys.ysm.mock.classpath.EndpointEvidence;
-import com.elfmcys.ysm.mock.classpath.MockNativeRuntime;
+import com.elfmcys.ysm.mock.classpath.MockModelRuntime;
 import com.elfmcys.ysm.mock.classpath.MockScenarioFixture;
 import com.elfmcys.ysm.mock.classpath.MockWireIo;
 import com.elfmcys.ysm.mock.classpath.ProductionWire;
@@ -61,7 +61,7 @@ final class MockServerSystem {
         var evidence = new EndpointEvidence(args[4], "dedicated-server", Path.of(args[3]));
         var fixtureRoot = Path.of(args[6]).toAbsolutePath().normalize();
         var input = Path.of(args[7]).toAbsolutePath().normalize();
-        var nativeSha256 = MockNativeRuntime.initialize(Path.of(args[8]));
+        var runtimeSha256 = MockModelRuntime.initialize(Path.of(args[8]));
         Throwable failure = null;
         var ownersClosed = 0;
         var facts = new LinkedHashMap<String, String>();
@@ -78,7 +78,7 @@ final class MockServerSystem {
                     "bootstrap", "ordinary-java-main",
                     "fixture", fixture.inventory(),
                     "headless", true,
-                    "nativeSha256", nativeSha256,
+                    "runtimeSha256", runtimeSha256,
                     "physicalSide", "dedicated-server",
                     "pid", ProcessHandle.current().pid(),
                     "port", listener.getLocalPort(),
@@ -136,7 +136,7 @@ final class MockServerSystem {
         var evidence = new EndpointEvidence(args[4], "dedicated-server", Path.of(args[3]));
         var fixtureRoot = Path.of(args[6]).toAbsolutePath().normalize();
         var input = Path.of(args[7]).toAbsolutePath().normalize();
-        var nativeSha256 = MockNativeRuntime.initialize(Path.of(args[8]));
+        var runtimeSha256 = MockModelRuntime.initialize(Path.of(args[8]));
         var owners = new ArrayList<ScaleServerOwner>();
         var allOwners = new ArrayList<ScaleServerOwner>();
         Throwable failure = null;
@@ -155,7 +155,7 @@ final class MockServerSystem {
                     "bootstrap", "ordinary-java-main",
                     "fixture", fixture.inventory(),
                     "headless", true,
-                    "nativeSha256", nativeSha256,
+                    "runtimeSha256", runtimeSha256,
                     "physicalSide", "dedicated-server",
                     "pid", ProcessHandle.current().pid(),
                     "port", listener.getLocalPort(),

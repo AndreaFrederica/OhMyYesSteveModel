@@ -80,7 +80,7 @@ public final class ClientAudioRuntime implements AutoCloseable {
             SoundAccess access, SoundSource source, AtomicBoolean cancelled) {
         if (access.content() instanceof RemoteModelContent remote) {
             return remote.loadSound(cancelled::get, source.stream(), access.fetcher(),
-                    workers, prepared -> loadEncoded(source, cancelled, prepared));
+                    workers, prepared -> loadEncoded(source, cancelled, prepared), EncodedAudio::close);
         }
         return CompletableFuture.supplyAsync(
                 () -> loadEncoded(source, cancelled, access.content()), workers);

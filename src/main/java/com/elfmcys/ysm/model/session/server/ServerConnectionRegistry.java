@@ -12,15 +12,25 @@ public final class ServerConnectionRegistry<T extends AutoCloseable> implements 
     private final Map<UUID, Entry<T>> entries = new HashMap<>();
     private boolean closed;
 
-    public synchronized void replace(UUID playerId, Object connection, T state) {
+    public void replace(UUID playerId, Object connection, T state) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(connection, "connection");
         Objects.requireNonNull(state, "state");
-        if (closed) {
+        Entry<T> previous;
+        boolean accepted;
+        synchronized (this) {
+            if (closed) {
+                previous = null;
+                accepted = false;
+            } else {
+                previous = entries.put(playerId, new Entry<>(connection, state));
+                accepted = true;
+            }
+        }
+        if (!accepted) {
             close(state);
             throw new IllegalStateException("Server connection registry is closed");
         }
-        var previous = entries.put(playerId, new Entry<>(connection, state));
         if (previous != null) {
             close(previous.state);
         }
@@ -48,28 +58,52 @@ public final class ServerConnectionRegistry<T extends AutoCloseable> implements 
         return true;
     }
 
-    public synchronized void remove(UUID playerId, Object connection) {
-        var entry = entries.get(playerId);
-        if (entry == null || entry.connection != connection) {
-            return;
+    public void remove(UUID playerId, Object connection) {
+        Entry<T> entry;
+        synchronized (this) {
+            entry = entries.get(playerId);
+            if (entry == null || entry.connection != connection) {
+                return;
+            }
+            entries.remove(playerId);
         }
-        entries.remove(playerId);
         close(entry.state);
     }
 
-    public synchronized void forEach(Consumer<? super T> action) {
+    public void forEach(Consumer<? super T> action) {
         Objects.requireNonNull(action, "action");
-        entries.values().forEach(entry -> action.accept(entry.state));
+        // Do not expose the live map to a tick callback.  A callback may
+        // disconnect/reconnect a player (or close the registry), and mutating
+        // the map while iterating used to make a server tick fail with a
+        // ConcurrentModificationException.
+        java.util.List<T> states;
+        synchronized (this) {
+            states = entries.values().stream().map(entry -> entry.state).toList();
+        }
+        states.forEach(action);
     }
 
     @Override
-    public synchronized void close() {
-        if (closed) {
-            return;
+    public void close() {
+        java.util.List<T> states;
+        synchronized (this) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            states = entries.values().stream().map(entry -> entry.state).toList();
+            entries.clear();
         }
-        closed = true;
-        entries.values().forEach(entry -> close(entry.state));
-        entries.clear();
+        RuntimeException failure = null;
+        for (var state : states) {
+            try {
+                close(state);
+            } catch (RuntimeException current) {
+                if (failure == null) failure = current;
+                else failure.addSuppressed(current);
+            }
+        }
+        if (failure != null) throw failure;
     }
 
     private static void close(AutoCloseable state) {

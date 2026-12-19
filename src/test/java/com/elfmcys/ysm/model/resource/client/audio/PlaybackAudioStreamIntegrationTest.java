@@ -1,8 +1,7 @@
 package com.elfmcys.ysm.model.resource.client.audio;
 
 import com.elfmcys.ysm.buffer.NativeBuffer;
-import com.elfmcys.ysm.format.media.SupportedAudioProbe;
-import com.elfmcys.ysm.testutil.NativeLibraryExtension;
+import cc.sirrus.ysmlib.audio.SupportedAudioProbe;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -11,16 +10,12 @@ import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@EnabledIfEnvironmentVariable(named = "YSM_NATIVE_PATH", matches = ".+")
-@ExtendWith(NativeLibraryExtension.class)
 class PlaybackAudioStreamIntegrationTest {
     private static final AudioRetentionCache.Receipt RECEIPT =
             new AudioRetentionCache.Receipt(0, 1);

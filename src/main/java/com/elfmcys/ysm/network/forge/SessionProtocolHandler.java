@@ -311,8 +311,15 @@ public final class SessionProtocolHandler {
                     : service.session(sender, connection).orElse(null);
             if (owner != null) {
                 var message = payload.protobuf();
-                context.enqueueWork(() -> service.runIfCurrent(sender, connection, owner,
-                        () -> select(sender, service, owner, message)));
+                var revision = owner.publicationRevision();
+                context.enqueueWork(() -> service.runIfCurrent(sender, connection, owner, () -> {
+                    if (revision != owner.publicationRevision()) {
+                        NetworkHandler.sendToClientPlayer(SelectModelResult.newBuilder()
+                                .setStatus(SelectionStatus.SELECTION_STATUS_INVALID_REQUEST).build(), sender);
+                        return;
+                    }
+                    select(sender, owner, message);
+                }));
             }
         }
     }
@@ -345,7 +352,7 @@ public final class SessionProtocolHandler {
                                                 boolean ignoreGrants) {
         var service = ServerModelService.current().orElse(null);
         var session = service == null ? null : service.session(player).orElse(null);
-        var intrinsicDefault = service != null && service.catalog().orElseThrow()
+        var intrinsicDefault = session != null && session.serverCatalog()
                 .defaultModel().map(ManagedContainer::modelId)
                 .filter(selection.modelId()::equals).isPresent();
         if (session != null && session.active() && intrinsicDefault) {
@@ -420,7 +427,11 @@ public final class SessionProtocolHandler {
                 ControlHandler.applyAcceptedModelSelection(player, null, "", false);
             }
         }
-        var catalog = SessionCollectionPublication.distributableCatalog(serverCatalog.catalog());
+        // The intrinsic default is not published as a selectable remote
+        // entry, but it must remain in server-side authority for validation,
+        // default resolution and player-state reporting.
+        var catalog = SessionCollectionPublication.distributableCatalog(serverCatalog.catalog())
+                .withIntrinsicDefaultFrom(serverCatalog.catalog());
         var beforeSelection = session.selection();
         final ServerModelSession.CatalogTransition transition;
         try {
@@ -453,7 +464,11 @@ public final class SessionProtocolHandler {
         var authModels = player.getCapability(
                 AuthModelsCapabilityProvider.AUTH_MODELS_CAP, null);
         if (authModels != null) requestedGrants.addAll(authModels.getAuthModels());
-        var catalog = SessionCollectionPublication.distributableCatalog(globalCatalog);
+        // Keep the process-resident intrinsic default in this connection's
+        // authority even though it is intentionally omitted from wire
+        // publication.
+        var catalog = SessionCollectionPublication.distributableCatalog(globalCatalog)
+                .withIntrinsicDefaultFrom(globalCatalog);
         var previousSelection = session.selection();
         final ServerModelSession.CatalogTransition transition;
         try {
@@ -464,7 +479,10 @@ public final class SessionProtocolHandler {
             return;
         }
         var modelInfo = player.getCapability(ModelInfoCapabilityProvider.MODEL_INFO_CAP, null);
-        if (modelInfo != null) ModelSelectionService.resolve(modelInfo, new ServerCatalog(globalCatalog));
+        // Resolve against the authority just committed for this connection,
+        // not against the process-global reload source.  The latter can be
+        // newer/different while a publication transition is being assembled.
+        if (modelInfo != null) ModelSelectionService.resolve(modelInfo, session.serverCatalog());
         if (previousSelection instanceof Selection.Model
                 && transition.current().selection() instanceof Selection.IntrinsicDefault) {
             ControlHandler.applyAcceptedModelSelection(player, null, "");
@@ -541,26 +559,25 @@ public final class SessionProtocolHandler {
     }
 
     private static void select(
-            EntityPlayerMP player, ServerModelService service, ServerModelSession session,
+            EntityPlayerMP player, ServerModelSession session,
             SelectModelRequest request) {
         Selection selection;
         try {
-            if (request.hasIntrinsicDefault() && request.intrinsicDefault()) {
+            if (request.hasIntrinsicDefault() && request.intrinsicDefault() && !request.containerId().hasRemaining()) {
                 selection = new Selection.IntrinsicDefault();
             } else if (request.hasModelId()
-                    && request.modelId().remaining() == Hash256.SIZE) {
-                selection = new Selection.Model(new Hash256(ProtoBytes.copy(request.modelId())),
-                        request.textureId());
+                    && request.modelId().remaining() == Hash256.SIZE
+                    && request.containerId().remaining() == Hash256.SIZE) {
+                var modelId = new Hash256(ProtoBytes.copy(request.modelId()));
+                var container = new Hash256(ProtoBytes.copy(request.containerId()));
+                selection = session.findPublished(container)
+                        .filter(record -> modelId.equals(record.entry().modelId()))
+                        .map(record -> new Selection.Model(modelId, request.textureId())).orElse(null);
             } else {
                 selection = null;
             }
         } catch (IllegalArgumentException invalid) {
             selection = null;
-        }
-        if (selection instanceof Selection.Model model && service.catalog().orElseThrow()
-                .defaultModel().map(ManagedContainer::modelId)
-                .filter(model.modelId()::equals).isPresent()) {
-            selection = new Selection.IntrinsicDefault();
         }
         var beforeSelection = session.selection();
         var result = selection == null || !ServerConfig.CAN_SWITCH_MODEL

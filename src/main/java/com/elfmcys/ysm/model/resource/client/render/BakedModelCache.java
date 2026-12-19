@@ -19,11 +19,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.Locale;
 
 public final class BakedModelCache {
     static final String CACHE_SUFFIX = ".geo.ysm-cache";
-    static final String CACHE_ABI = "renderer-0.2.0-unstable";
+    static final String CACHE_ABI = cc.sirrus.ysmlib.render.BakedModel.PROFILE;
     private static final byte[] HASH_DOMAIN =
             ("ysm." + CACHE_ABI + "\0").getBytes(StandardCharsets.UTF_8);
 
@@ -34,17 +33,19 @@ public final class BakedModelCache {
     public BakedModelCache(Path bakedRoot, AtomicSharedCache cache) {
         this.bakedRoot = bakedRoot;
         this.cache = cache;
-        this.capabilityKey = sanitize(System.getProperty("os.arch", "unknown")) + "-"
-                + sanitize(System.getProperty("os.name", "unknown")) + "-simd-"
-                + Integer.toUnsignedString(NativeBakedModel.capability()) + "-bake-"
-                + BakedModelConstant.CURRENT_VERSION;
+        this.capabilityKey = "portable-bake-" + BakedModelConstant.CURRENT_VERSION;
     }
 
     String profileKey() {
         return CACHE_ABI + "/" + capabilityKey;
     }
 
-    public GeoModel loadOrBake(Hash256 containerId, String resourceName,
+    @FunctionalInterface
+    interface GeometrySource {
+        cc.sirrus.ysmlib.render.Geometry.Model get() throws IOException;
+    }
+
+    GeoModel loadOrBake(GeometrySource geometry, Hash256 containerId, String resourceName,
                                byte[] textureHash, com.elfmcys.ysm.proto.mixel.asset.model.data.GeoModel source,
                                TexturePixelsSupplier texture, int originVersion, boolean forceCulling,
                                boolean forceTranslucent, boolean hasPbr, GeoLocatorType locatorType) throws IOException {
@@ -53,7 +54,7 @@ public final class BakedModelCache {
         try {
             cache.materialize("baked", containerId + "/" + bakeHash, target,
                     candidate -> validate(candidate, bakeHash),
-                    candidate -> bake(candidate, bakeHash, source, texture, originVersion,
+                    candidate -> bake(candidate, bakeHash, geometry, source, texture, originVersion,
                             forceCulling, forceTranslucent, hasPbr));
         } catch (AssetLoadException error) {
             throw error;
@@ -106,17 +107,19 @@ public final class BakedModelCache {
         }
     }
 
-    private static void bake(Path destination, Hash256 bakeHash, com.elfmcys.ysm.proto.mixel.asset.model.data.GeoModel source,
+    private static void bake(Path destination, Hash256 bakeHash, GeometrySource geometry, com.elfmcys.ysm.proto.mixel.asset.model.data.GeoModel source,
                              TexturePixelsSupplier textureSource, int originVersion, boolean forceCulling,
                              boolean forceTranslucent, boolean hasPbr) throws IOException {
         var texture = textureSource.get();
         final NativeBakedModel.BakeResult baked;
         try {
-            baked = NativeBakedModel.bake(source, texture.pixels(), texture.width(),
+            baked = NativeBakedModel.bakeGeometry(geometry.get(), texture.pixels().nio(), texture.width(),
                     texture.height(), originVersion,
                     forceCulling, forceTranslucent, hasPbr);
         } catch (RuntimeException error) {
             throw AssetLoadException.content("Failed to bake model", error);
+        } finally {
+            java.lang.ref.Reference.reachabilityFence(texture);
         }
         try (var result = baked.bakedData();
              var writer = new BakedModelWriter();
@@ -197,10 +200,6 @@ public final class BakedModelCache {
                 .putInt(name.length).put(name)
                 .putInt(textureHash.length).put(textureHash);
         return ModelHashing.blake3(input.array());
-    }
-
-    private static String sanitize(String value) {
-        return value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "_");
     }
 
     @FunctionalInterface

@@ -189,11 +189,9 @@ public class ModelCommand extends CommandTreeBase {
         }
         var handle = model.get();
         if ("-".equals(texture)) {
-            var requested = handle.view().getMetadata().getSettings().defaultTexture().orElse("");
-            texture = handle.view().getPlayer().getTextureNames().contains(requested)
-                    ? requested : handle.view().getPlayer().getTextureNames().stream().sorted().findFirst().orElse("");
+            texture = handle.view().defaultPlayerVariant();
         }
-        if (!handle.view().getPlayer().getTextureNames().contains(texture)) {
+        if (!handle.view().playerVariants().contains(texture)) {
             CommandUtil.sendFailure(sender, new TextComponentString("Unknown texture for " + path + ": " + texture));
             return;
         }

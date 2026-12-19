@@ -6,7 +6,7 @@ YSM 运行时同时存在进程级基础设施、client/server 侧服务、exact
 
 | 范围 | Owner 与进入窗口 | 可变事实与退出边界 |
 |---|---|---|
-| Native 可用性 | `NativeLibUtil.load()`，模组构造期间 | 库加载与能力探测决定 Java 业务是否继续初始化；JNI 注册见[Native 运行边界](native-runtime/README.md) |
+| V2 服务可用性 | `CommonProxy.preInit` 调用 `ModelRuntimeBootstrap.load()` | 探测 V2 服务并创建临时渲染状态。各加速模块按需初始化，详见[Native 运行边界](native-runtime/README.md) |
 | 进程基础设施 | `CommonEvent.onSetupEvent()` 的 `enqueueWork` 初始化 `ModelRuntime`，再初始化 `NetworkHandler` | `ModelSystem` 提供 builtin contract、storage、进程 Catalog 与 server runtime；不拥有每个远端 session 的状态 |
 | 客户端服务 | `ClientSetupEvent.onClientSetup()` 的 `enqueueWork` 初始化兼容适配、locator 和 `ClientModelService` | Render owner 发布 client catalog 与完成资源；required default 的私有构造与发布见[默认模型](model-management/default-model.md) |
 | 游戏服务端 | `ServerStartingEvent.onServerInit()` 响应 `ServerAboutToStartEvent` 创建 `ServerModelService` | Server game owner 裁决 session、catalog 与玩家事实；`ServerStoppingEvent` 关闭服务 |

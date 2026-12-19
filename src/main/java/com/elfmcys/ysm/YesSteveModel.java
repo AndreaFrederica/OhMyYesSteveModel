@@ -1,6 +1,6 @@
 package com.elfmcys.ysm;
 
-import com.elfmcys.ysm.util.NativeLibUtil;
+import com.elfmcys.ysm.util.ModelRuntimeBootstrap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraftforge.fml.common.Mod;
@@ -18,6 +18,7 @@ import org.apache.logging.log4j.Logger;
         modid = YesSteveModel.MOD_ID,
         name = YesSteveModel.MOD_NAME,
         useMetadata = true,
+        dependencies = "required-after:ysm_runtime@[2.0.0-dev,3.0.0);required-after:modularui@[3.4.0,)",
         guiFactory = "com.elfmcys.ysm.config.ConfigGuiFactory"
 )
 public class YesSteveModel {
@@ -73,11 +74,11 @@ public class YesSteveModel {
     }
 
     public static boolean isAvailable() {
-        return NativeLibUtil.isAvailable();
+        return ModelRuntimeBootstrap.isAvailable();
     }
 
     public static boolean isMobilePlatform() {
-        return NativeLibUtil.isMobilePlatform();
+        return ModelRuntimeBootstrap.isMobilePlatform();
     }
 
     @SideOnly(Side.CLIENT)
@@ -88,17 +89,11 @@ public class YesSteveModel {
         }
     }
 
-    /*
-    public static ModLoadingWarning getUnavailableWarning() {
-        return NativeLibUtil.getUnavailableWarning();
-    }
-    */
-
     public static ITextComponent getUnavailableMessage() {
-        return NativeLibUtil.getUnsupportedMsg();
+        return ModelRuntimeBootstrap.getUnsupportedMsg();
     }
 
     public static String getUnavailableMessageString() {
-        return NativeLibUtil.getUnsupportedMsgStr();
+        return ModelRuntimeBootstrap.getUnsupportedMsgStr();
     }
 }

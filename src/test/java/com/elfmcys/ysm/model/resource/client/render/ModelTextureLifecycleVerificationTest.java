@@ -385,7 +385,7 @@ class ModelTextureLifecycleVerificationTest {
     }
 
     private static ModelRenderTarget target() throws Exception {
-        return new ModelRenderTarget(hash(100), "test", new RenderTargetResources() {},
+        return new ModelRenderTarget(new ModelFileIdentity(hash(100), hash(100)), "test", new RenderTargetResources() {},
                 (CommonAsset) UnsafeUtil.getUnsafe().allocateInstance(CommonAsset.class),
                 (ModelInfoView) UnsafeUtil.getUnsafe().allocateInstance(ModelInfoView.class));
     }

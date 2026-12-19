@@ -15,7 +15,7 @@
 | model render target / loaded render target | Model Schema 中按用途声明的目标 / 客户端结合纹理与行为资源装配、由 cache 和 lease 管理的运行时对象；均非 Minecraft framebuffer。 |
 | YSM `BakedModel` / `CubeGroup` | Native CPU renderer 的不可变烘焙结果，与 Minecraft 同名类型无关；后者是同一骨骼和逻辑分区内不可拆分的 SIMD 几何与调度单元。 |
 | serialized baked cache | `BakedModel` 的内部缓存表示，不是公开模型格式。 |
-| current protocol | 当前 `0.3.0-unstable` 的单字节 message tag、simple/full frame、typed collection publication、typed model distribution 与 gameplay 消息语义；Forge 是 transport adapter。 |
+| current protocol | 当前 `0.4.0-unstable` 的单字节 message tag、simple/full frame、typed collection publication、typed model distribution 与 gameplay 消息语义；Forge 是 transport adapter。 |
 | `SessionMode` / `ActiveSessionMode` | 用户选择策略 / 当前实际玩家状态权威；`AUTO` 只属于前者。 |
 | Game Server / Local Only | 当前游戏服权威 / 不建立远端玩家状态权威的模式。 |
 | exact Minecraft `Connection` | 一次具体远端 model/player-state session 的唯一路由与 retirement identity；wire 不再携带另一种 session identity，玩家 UUID 不能替代 exact connection。 |

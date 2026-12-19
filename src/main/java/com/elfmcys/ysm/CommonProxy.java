@@ -7,7 +7,7 @@ import com.elfmcys.ysm.command.RootCommand;
 import com.elfmcys.ysm.model.ModelRuntime;
 import com.elfmcys.ysm.model.service.ServerModelService;
 import com.elfmcys.ysm.network.NetworkHandler;
-import com.elfmcys.ysm.util.NativeLibUtil;
+import com.elfmcys.ysm.util.ModelRuntimeBootstrap;
 import net.minecraftforge.common.capabilities.CapabilityManager;
 import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.common.event.*;
@@ -16,16 +16,16 @@ import net.minecraftforge.fml.common.event.*;
 public class CommonProxy {
     protected void preInit(FMLPreInitializationEvent event) {
         YesSteveModel.MOD = Loader.instance().activeModContainer();
-        Config.init(event.getSuggestedConfigurationFile(), event.getSide());
+        Config.init(event.getModConfigurationDirectory().toPath(), event.getSide());
         FMLInterModComms.sendFunctionMessage("theoneprobe", "getTheOneProbe", "com.elfmcys.ysm.client.compat.top.TopPlugin");
 
         try {
-            NativeLibUtil.load();
+            ModelRuntimeBootstrap.load();
         } catch (Exception e) {
-            YesSteveModel.LOGGER.error("Failed to load ysm native library", e);
+            YesSteveModel.LOGGER.error("Failed to initialize OhMyYSMLib V2", e);
         }
 
-        if (!NativeLibUtil.isAvailable()) {
+        if (!ModelRuntimeBootstrap.isAvailable()) {
             YesSteveModel.LOGGER.error(YesSteveModel.getUnavailableMessageString());
         }
 

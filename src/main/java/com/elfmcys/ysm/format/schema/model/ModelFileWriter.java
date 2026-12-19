@@ -13,8 +13,12 @@ import net.minecraftforge.fml.common.CertificateHelper;
 
 public class ModelFileWriter extends AssetFileWriter {
     public ModelFileWriter() {
-        setSchemaId(ModelFileConstant.SCHEMA_ID);
-        setProperty(ModelFileConstant.PROP_VERSION, ModelFileConstant.CURRENT_VERSION.toString());
+        this(ModelSchema.MC);
+    }
+
+    public ModelFileWriter(ModelSchema schema) {
+        setSchemaId(Objects.requireNonNull(schema, "schema").id());
+        setProperty(ModelFileConstant.PROP_VERSION, schema.version());
         if (YesSteveModel.MOD != null) {
             var cert = YesSteveModel.MOD.getSigningCertificate();
             var sign = cert != null ? CertificateHelper.getFingerprint(cert) : "(unsigned)";
@@ -65,5 +69,15 @@ public class ModelFileWriter extends AssetFileWriter {
 
     public void setIcon(Image img) {
         addImage(ModelFileConstant.THUMB_ICON_CHUNK_NAME, img);
+    }
+    /**
+     * Stores the original CPM source closure alongside the converted YSM
+     * geometry.  The chunk is optional and ignored by older readers, while
+     * newer readers can restore animation.js and per-entity pose state after
+     * a cache/remote load.
+     */
+    public void setCpmSource(UniBuffer source, int compressLevel) {
+        addRawChunk(ModelFileConstant.CPM_SOURCE_CHUNK_NAME,
+                Objects.requireNonNull(source, "source"), compressLevel);
     }
 }

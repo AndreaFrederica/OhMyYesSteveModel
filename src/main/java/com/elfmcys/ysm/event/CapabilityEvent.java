@@ -199,7 +199,7 @@ public final class CapabilityEvent {
                 if (cap != null) {
                     if (!NetworkHandler.isPlayerChannelPresent(player) && !cap.isMandatory()) {
                         cap.consumeDirty();
-                        return;
+                        continue;
                     }
                     if (cap.consumeDirty()) {
                         cap.getPropertiesTracker().tick(player, false, lowBandwidthUsage);
@@ -266,7 +266,12 @@ public final class CapabilityEvent {
 
     private static Optional<PlayerStateUpdate> buildModelInfoPacket(
             EntityPlayerMP player, ModelInfoCapability capability) {
-        return ServerModelService.current().flatMap(ServerModelService::catalog)
+        // Player-state packets must be generated from this connection's
+        // committed authority.  The process catalog is only the publication
+        // source and may already be on a newer revision than the player.
+        return ServerModelService.current()
+                .flatMap(service -> service.session(player))
+                .map(session -> session.serverCatalog())
                 .flatMap(snapshot -> ModelInfoSyncAssembler.build(
                         player, capability, snapshot));
     }

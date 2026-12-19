@@ -56,8 +56,8 @@ class ModelSourceDiscoveryTest {
                         value -> value.key().sourceKind()));
 
         assertEquals(ModelSourceKind.DIRECT_CONTAINER, kinds.get("current.mxc"));
-        assertEquals(ModelSourceKind.CURRENT_RAW_ARCHIVE, kinds.get("v1.ysm"));
-        assertEquals(ModelSourceKind.CURRENT_RAW_ARCHIVE, kinds.get("v2.ysm"));
+        assertEquals(ModelSourceKind.SPM_SOURCE, kinds.get("v1.ysm"));
+        assertEquals(ModelSourceKind.SPM_SOURCE, kinds.get("v2.ysm"));
         assertEquals(ModelSourceKind.LEGACY_ARCHIVE, kinds.get("v3.ysm"));
         assertEquals(ModelSourceKind.UNSUPPORTED_YSM, kinds.get("unknown.ysm"));
     }

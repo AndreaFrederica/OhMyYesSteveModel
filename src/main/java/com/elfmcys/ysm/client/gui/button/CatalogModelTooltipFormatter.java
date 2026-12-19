@@ -1,6 +1,5 @@
 package com.elfmcys.ysm.client.gui.button;
 
-import com.elfmcys.ysm.model.catalog.client.entry.CatalogModelMetadata;
 import com.elfmcys.ysm.model.catalog.client.entry.ClientCatalogEntry;
 import com.elfmcys.ysm.util.ModelIdUtil;
 import java.util.ArrayList;
@@ -23,50 +22,49 @@ public final class CatalogModelTooltipFormatter {
     private CatalogModelTooltipFormatter() {
     }
 
-    public static Input input(CatalogModelMetadata catalog, ClientCatalogEntry entry,
+    public static Input input(ClientCatalogEntry entry,
                               String locale, @Nullable Throwable loadError) {
-        Objects.requireNonNull(catalog, "catalog");
         Objects.requireNonNull(entry, "entry");
         Objects.requireNonNull(locale, "locale");
 
-        var info = catalog.info();
+        var info = entry.info();
         var metadata = info.getMetadata();
-        var name = displayName(catalog, locale);
+        var name = displayName(entry, locale);
         var tips = metadata == null ? ""
-                : catalog.localized(locale, "metadata.tips", metadata.tips().orElse(""));
+                : entry.localized(locale, "metadata.tips", metadata.tips().orElse(""));
         var authors = new ArrayList<Author>();
         var license = "";
         if (metadata != null) {
             for (var index = 0; index < metadata.authors().size(); index++) {
                 var author = metadata.authors().get(index);
-                var authorName = catalog.localized(locale,
+                var authorName = entry.localized(locale,
                         "metadata.authors.%d.name".formatted(index), author.name()).trim();
                 if (authorName.isEmpty()) {
                     continue;
                 }
-                var role = catalog.localized(locale,
+                var role = entry.localized(locale,
                         "metadata.authors.%d.role".formatted(index), author.role()).trim();
                 authors.add(new Author(authorName, role));
             }
             var modelLicense = metadata.license();
-            license = catalog.localized(locale, "metadata.license.type",
+            license = entry.localized(locale, "metadata.license.type",
                     StringUtils.firstNonBlank(modelLicense.type(), modelLicense.desc().orElse(""), ""));
         }
-        var stats = catalog.info().getPlayerStats();
-        var textureCount = catalog.representation().view().getPlayer().getTextureNames().size();
-        return new Input(name, tips, authors, license, catalog.path(), entry.modelHash().toString(),
+        var stats = info.getPlayerStats();
+        var textureCount = entry.displayRepresentation().view().playerVariants().size();
+        return new Input(name, tips, authors, license, entry.displayPath(), entry.modelHash().toString(),
                 source(entry), new Stats(stats.bones(), stats.cubes(), stats.faces(), textureCount), loadError);
     }
 
-    public static String displayName(CatalogModelMetadata catalog, String locale) {
-        var info = catalog.info();
+    public static String displayName(ClientCatalogEntry entry, String locale) {
+        var info = entry.info();
         var metadata = info.getMetadata();
-        var fallback = ModelIdUtil.getFileNameFromPath(catalog.path());
+        var fallback = ModelIdUtil.getFileNameFromPath(entry.displayPath());
         if (metadata == null || StringUtils.isBlank(metadata.name())) {
             return fallback;
         }
         return StringUtils.firstNonBlank(
-                catalog.localized(locale, "metadata.name", metadata.name()), fallback);
+                entry.localized(locale, "metadata.name", metadata.name()), fallback);
     }
 
     public static List<Line> format(Input input, boolean detailed, Translator translator) {

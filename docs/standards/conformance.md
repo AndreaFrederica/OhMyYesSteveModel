@@ -66,7 +66,7 @@
 | Profile | 必须证明 |
 |---|---|
 | P1 Frame | 单字节 `messageTag`、simple/full、little-endian header、Protobuf/zstd、attachment、大小限制和未知输入拒绝 |
-| P2 Model Session | P1、精确 `0.3.0-unstable` Hello、每 exact connection 单一 session、四 collection typed full/delta、七种 typed fragment、三种 model-distribution request、业务本地 bounds/completion、授权与既有 ID 17 selection 边界 |
+| P2 Model Session | P1、精确 `0.4.0-unstable` Hello、每 exact connection 单一 session、四 collection typed full/delta、七种 typed fragment、三种 model-distribution request、业务本地 bounds/completion、授权与既有 ID 17 selection 边界 |
 | P3 Gameplay State | P2、真实 FULL baseline、generation-free 表现消息、best-effort 失败边界、控制消息方向与连接隔离 |
 
 P1 golden 至少包含同一消息的 simple frame、raw full frame、zstd full frame 与带 attachment 的 full frame，并明确 message tag、方向、三个 little-endian size、decoded Proto 和 attachment。负例至少覆盖未知/reserved ID、未知 flag、错误方向、截断、声明/实际长度不一致、zstd 尾随数据、解压长度和 strict 30 KiB / 1 MiB 边界。

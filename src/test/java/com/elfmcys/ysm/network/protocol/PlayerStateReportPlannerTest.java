@@ -70,7 +70,7 @@ class PlayerStateReportPlannerTest {
         planner.beginSession(PlayerStateReportPolicy.gameServer(true));
         // A self FULL that omitted roaming resets that scope to empty instead of denying the
         // model authority, so the first opportunity must form and animation must keep flowing.
-        assertTrue(planner.acceptAuthority(hash(1), null));
+        assertTrue(planner.acceptAuthority(hash(1), "", null));
 
         var full = planner.observe(1, 3, absent()).orElseThrow();
         assertEquals(StateWriteMode.STATE_WRITE_MODE_FULL,
@@ -88,7 +88,7 @@ class PlayerStateReportPlannerTest {
     void theRoamingScopeIsAdoptedOnceTheAppliedModelNamesItsNamespace() {
         var planner = new PlayerStateReportPlanner();
         planner.beginSession(PlayerStateReportPolicy.gameServer(true));
-        assertTrue(planner.acceptAuthority(hash(1), null));
+        assertTrue(planner.acceptAuthority(hash(1), "", null));
         assertFalse(planner.observe(1, 3, absent()).orElseThrow().hasRoaming());
 
         var adopted = planner.observe(1 + DELTA_INTERVAL_NANOS, 3,
@@ -110,7 +110,7 @@ class PlayerStateReportPlannerTest {
         var planner = new PlayerStateReportPlanner();
         planner.beginSession(PlayerStateReportPolicy.gameServer(true));
         assertTrue(planner.observe(1, 3, sample(11, Map.of("speed", 1F))).isEmpty());
-        assertTrue(planner.acceptAuthority(hash(1), 11));
+        assertTrue(planner.acceptAuthority(hash(1), "", 11));
 
         var full = planner.observe(1, 3, sample(11, Map.of("speed", 1F))).orElseThrow();
         assertTrue(full.hasRoaming());
@@ -128,7 +128,7 @@ class PlayerStateReportPlannerTest {
     private static PlayerStateReportPlanner planner(boolean syncRoaming) {
         var planner = new PlayerStateReportPlanner();
         planner.beginSession(PlayerStateReportPolicy.gameServer(syncRoaming));
-        assertTrue(planner.acceptAuthority(hash(1), syncRoaming ? 1 : null));
+        assertTrue(planner.acceptAuthority(hash(1), "", syncRoaming ? 1 : null));
         return planner;
     }
 

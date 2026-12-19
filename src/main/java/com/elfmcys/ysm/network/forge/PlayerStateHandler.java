@@ -4,13 +4,13 @@ import com.elfmcys.ysm.YesSteveModel;
 import com.elfmcys.ysm.capability.ModelInfoCapability;
 import com.elfmcys.ysm.capability.ModelInfoCapabilityProvider;
 import com.elfmcys.ysm.capability.ModelInfoSyncAssembler;
-import com.elfmcys.ysm.capability.ModelSelectionService;
 import com.elfmcys.ysm.capability.PlayerAnimatableCapabilityProvider;
 import com.elfmcys.ysm.config.ServerConfig;
 import com.elfmcys.ysm.geckolib3.core.molang.util.StringPool;
 import com.elfmcys.ysm.model.domain.Hash256;
 import com.elfmcys.ysm.model.service.ClientModelService;
 import com.elfmcys.ysm.model.service.ServerModelService;
+import com.elfmcys.ysm.model.catalog.snapshot.ServerCatalog;
 import com.elfmcys.ysm.model.session.server.ServerModelSession;
 import com.elfmcys.ysm.network.NetworkHandler;
 import com.elfmcys.ysm.network.protocol.ModelReferenceCodec;
@@ -36,8 +36,6 @@ import net.minecraft.entity.player.EntityPlayerMP;
 import org.jetbrains.annotations.Nullable;
 
 public final class PlayerStateHandler {
-    private static final int MAX_ANIMATION_ID_BYTES = 256;
-
     private PlayerStateHandler() {
     }
 
@@ -96,9 +94,11 @@ public final class PlayerStateHandler {
             context.setPacketHandled(true);
             return;
         }
+        // Ignore queued work for a superseded selection, including A -> B -> A.
+        var expectedReport = owner.reportRevision();
         context.enqueueWork(() -> service.runIfCurrent(sender, connection, owner, () -> {
             try {
-                if (!owner.acceptsPlayerStateReport(report)) {
+                if (owner.reportRevision() != expectedReport || !owner.acceptsPlayerStateReport(report)) {
                     return;
                 }
                 var capability = sender.getCapability(ModelInfoCapabilityProvider.MODEL_INFO_CAP, null);
@@ -135,7 +135,16 @@ public final class PlayerStateHandler {
                     ServerConfig.LOW_BANDWIDTH_USAGE);
             capability.consumeDirty();
         }
-        var update = buildAuthoritativeFull(player, capability).orElse(null);
+        // A player-state update is a projection of the connection's committed
+        // authority.  Never fall back to the process-global catalog here: a
+        // reload may have already replaced it while this connection is still
+        // on the previous publication revision.
+        var catalog = ServerModelService.current()
+                .flatMap(service -> service.session(player))
+                .map(ServerModelSession::serverCatalog)
+                .orElse(null);
+        var update = catalog == null ? null
+                : buildAuthoritativeFull(player, capability, catalog).orElse(null);
         if (update == null) {
             return false;
         }
@@ -157,14 +166,9 @@ public final class PlayerStateHandler {
                                     ServerModelSession owner,
                                     PlayerStateReport report) {
         var full = report.mode() == StateWriteMode.STATE_WRITE_MODE_FULL;
-        if (full) {
-            var snapshot = ServerModelService.current().flatMap(ServerModelService::catalog).orElse(null);
-            if (snapshot == null || ModelSelectionService.resolve(capability, snapshot).isEmpty()) {
-                return;
-            }
-        }
+        if (full && !owner.acceptsCurrentCapability(capability)) return;
         if (report.hasAnimation() && report.animationUnsafe().hasAnimationId()
-                && !isAnimationAllowed(capability, report.animationUnsafe().animationId())) {
+                && !owner.allowsAnimation(capability, report.animationUnsafe().animationId())) {
             return;
         }
         if (report.hasRoaming() && !validRoaming(capability, report.roamingUnsafe())) {
@@ -221,7 +225,7 @@ public final class PlayerStateHandler {
             capability.getPropertiesTracker().tick(sender, false,
                     !sections.contains(PlayerStateSection.ROAMING));
             capability.consumeDirty();
-            update = buildAuthoritativeFull(sender, capability).orElse(null);
+            update = buildAuthoritativeFull(sender, capability, owner.serverCatalog()).orElse(null);
         } else {
             var updateBuilder = newDelta(sender.getEntityId());
             if (animation != null) {
@@ -240,34 +244,6 @@ public final class PlayerStateHandler {
         if (update != null) {
             broadcast(sender, update);
         }
-    }
-
-    private static boolean isAnimationAllowed(ModelInfoCapability capability, String animationId) {
-        if (animationId.isBlank() || animationId.getBytes(StandardCharsets.UTF_8).length
-                > MAX_ANIMATION_ID_BYTES || capability.getModelId() == null) {
-            return false;
-        }
-        return ServerModelService.current().flatMap(ServerModelService::catalog)
-                .flatMap(snapshot -> snapshot.find(capability.getModelId()))
-                .map(model -> {
-                    var settings = model.view().getManifest().info().settings();
-                    if (!settings.extraAnimation().isEmpty()) {
-                        for (var animation : settings.extraAnimation()) {
-                            if (animationId.equals(animation.key())) return true;
-                        }
-                    }
-                    if (!settings.extraAnimationClassify().isEmpty()) {
-                        for (var classification : settings.extraAnimationClassify()) {
-                            if (classification.extraAnimation().isEmpty()) {
-                                continue;
-                            }
-                            for (var animation : classification.extraAnimation()) {
-                                if (animationId.equals(animation.key())) return true;
-                            }
-                        }
-                    }
-                    return false;
-                }).orElse(false);
     }
 
     private static boolean validRoaming(ModelInfoCapability capability, RoamingState roaming) {
@@ -336,6 +312,7 @@ public final class PlayerStateHandler {
             }
             if (full && player == Minecraft.getMinecraft().player) {
                 ClientProtocolGateway.acceptAuthoritativeFull(authoritativeModelHash,
+                        update.hasModel() ? update.modelUnsafe().textureId() : "",
                         selfFullRoamingKey(update, appliedModelHash));
             }
         }
@@ -378,10 +355,9 @@ public final class PlayerStateHandler {
     }
 
     private static Optional<PlayerStateUpdate> buildAuthoritativeFull(
-            EntityPlayerMP player, ModelInfoCapability capability) {
-        return ServerModelService.current().flatMap(ServerModelService::catalog)
-                .flatMap(snapshot -> ModelInfoSyncAssembler.build(
-                        player, capability, snapshot));
+            EntityPlayerMP player, ModelInfoCapability capability,
+            ServerCatalog catalog) {
+        return ModelInfoSyncAssembler.build(player, capability, catalog);
     }
 
     private static EntityRef serverEntityRef(int entityId) {

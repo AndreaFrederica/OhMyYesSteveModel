@@ -8,7 +8,9 @@ import com.elfmcys.ysm.format.container.AssetContainerReader;
 import com.elfmcys.ysm.format.container.AssetContainerView;
 import com.elfmcys.ysm.format.container.ChunkDecoding;
 import com.elfmcys.ysm.format.container.InlineChunkReader;
+import com.elfmcys.ysm.format.schema.file.AssetFileConstant;
 import com.elfmcys.ysm.format.schema.file.AssetFileView;
+import com.elfmcys.ysm.model.catalog.SpmModelImporter;
 import com.elfmcys.ysm.format.schema.file.ChunkDataSource;
 import com.elfmcys.ysm.format.schema.model.views.CommonAssetView;
 import com.elfmcys.ysm.format.schema.model.views.ModelInfoView;
@@ -27,7 +29,10 @@ import com.elfmcys.ysm.util.ProtoUtil;
 import java.io.IOException;
 import java.nio.channels.SeekableByteChannel;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.SequencedSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
@@ -35,6 +40,8 @@ import org.jetbrains.annotations.Nullable;
 
 public class ModelFileView {
     private final boolean supported;
+    private final ModelSchema schema;
+    private final SequencedSet<String> playerVariants;
 
     private final AssetFileView fileView;
     private final ModelInfoView metadataView;
@@ -59,6 +66,7 @@ public class ModelFileView {
                           ModelFileIdentity identity,
                           ManifestData manifestData) throws IOException {
         supported = true;
+        schema = ModelSchema.require(assetView.getSchema());
 
         this.manifest = manifestData.manifest();
         this.modelId = manifestModelId(manifest);
@@ -74,7 +82,24 @@ public class ModelFileView {
                 assetView.getChunkInfo(ModelFileConstant.THUMB_BUTTON_CHUNK_NAME) != null);
         validatePreviewSource("Icon", iconPreviewSource,
                 assetView.getChunkInfo(ModelFileConstant.THUMB_ICON_CHUNK_NAME) != null);
-        validatePlayerRenderTarget(manifest);
+        var cpm = assetView.getChunkInfo(ModelFileConstant.CPM_SOURCE_CHUNK_NAME);
+        String origin = manifest.info().properties().originVer();
+        boolean declaresCpm = "cpm-legacy".equals(origin) || "cpm-remake".equals(origin);
+        if (declaresCpm != (cpm != null) || (cpm != null && schema != ModelSchema.MC))
+            throw new IOException("CPM source does not match declared model format");
+        if (cpm != null) {
+            long size = cpm.encoding().isEmpty() ? cpm.size() : cpm.decodeSize();
+            if (size <= 0 || size > cc.sirrus.ysmlib.v2.CpmSources.MAX_BYTES)
+                throw new IOException("CPM source exceeds package budget");
+        }
+        validatePlayerRenderTarget(manifest, schema);
+        if (schema == ModelSchema.SPM_SOURCE) {
+            var target = manifest.renderTargets().get(0);
+            var chunk = assetView.getChunkInfo(AssetFileConstant.BLOB_CHUNK_PREFIX + target.blobId());
+            if (chunk == null) throw new IOException("Missing SPM source blob");
+            SpmModelImporter.checkSize(chunk.size());
+            if (!chunk.encoding().isEmpty()) SpmModelImporter.checkSize(chunk.decodeSize());
+        }
         metadataView = new ModelInfoView(manifest.info(),
                 ModelManifestLookup.target(manifest, RenderTargetIds.PLAYER), this.fileView);
         var targets = new ArrayList<RenderTargetView>(manifest.renderTargets().size());
@@ -91,16 +116,60 @@ public class ModelFileView {
         }
         renderTargets = List.copyOf(targets);
         renderTargetsById = Map.copyOf(byId);
+        var player = byId.get(RenderTargetIds.PLAYER);
+        var keys = new LinkedHashSet<String>();
+        switch (schema) {
+            case SPM_SOURCE -> keys.addAll(player.variantKeys());
+            case GENERAL_MESH -> keys.add(RenderTargetIds.GENERAL_MESH_VARIANT);
+            case MC -> player.getTextureNames().stream().sorted().forEachOrdered(keys::add);
+        }
+        playerVariants = Collections.unmodifiableSequencedSet(keys);
     }
 
     static void validatePlayerRenderTarget(Manifest manifest) throws IOException {
+        validatePlayerRenderTarget(manifest, ModelSchema.MC);
+    }
+
+    static void validatePlayerRenderTarget(Manifest manifest, ModelSchema schema) throws IOException {
         if (manifest.renderTargets().isEmpty()) {
             throw new IOException("Model contains no player render target");
         }
+        var properties = manifest.info().properties();
+        if ((schema == ModelSchema.SPM_SOURCE) != "spm-source".equals(properties.originVer()))
+            throw new IOException("SPM source origin does not match schema");
         var found = false;
         for (var target : manifest.renderTargets()) {
             var targetId = target.targetId();
             var kind = target.kind();
+            if (schema == ModelSchema.SPM_SOURCE) {
+                if (properties.free() || kind != RenderTargetKind.RENDER_TARGET_KIND_PLAYER
+                        || manifest.renderTargets().size() != 1 || !targetId.equals(RenderTargetIds.PLAYER)
+                        || !target.textures().isEmpty() || target.blobId() <= 0
+                        || target.sourceEntry().isBlank() || target.variants().isEmpty()) {
+                    throw new IOException("Invalid SPM player source");
+                }
+                SpmModelImporter.checkEntry(target.sourceEntry());
+                var keys = new java.util.HashSet<String>();
+                for (var variant : target.variants()) {
+                    var key = variant.variantKey();
+                    if (key.isBlank() || !keys.add(key)) throw new IOException("Invalid SPM variant key");
+                    var clips = new java.util.HashSet<String>();
+                    for (var clip : variant.clips()) {
+                        if (!SpmModelImporter.allowedClip(clip) || !clips.add(clip))
+                            throw new IOException("Invalid SPM clip");
+                    }
+                }
+                if (!target.variants().get(0).variantKey().equals(manifest.info().settings().defaultTexture().orElse("")))
+                    throw new IOException("SPM default variant mismatch");
+            }
+            if (schema == ModelSchema.GENERAL_MESH) {
+                if (!target.textures().isEmpty()) {
+                    throw new IOException("General mesh materials belong to the scene package: " + targetId);
+                }
+                if (target.blobId() <= 0) {
+                    throw new IOException("General mesh target requires a scene package blob: " + targetId);
+                }
+            }
             if (!target.textures().isEmpty()) {
                 for (var texture : target.textures().object2ObjectEntrySet()) {
                     if (texture.getKey().isEmpty()) {
@@ -113,7 +182,7 @@ public class ModelFileView {
                 if (kind != RenderTargetKind.RENDER_TARGET_KIND_PLAYER) {
                     throw new IOException("Player render target has invalid kind: " + kind);
                 }
-                if (target.textures().isEmpty()) {
+                if (schema == ModelSchema.MC && target.textures().isEmpty()) {
                     throw new IOException("Player render target has no texture");
                 }
                 found = true;
@@ -213,6 +282,10 @@ public class ModelFileView {
         return supported;
     }
 
+    public ModelSchema schema() {
+        return schema;
+    }
+
     public AssetFileView getFileView() {
         return fileView;
     }
@@ -275,6 +348,19 @@ public class ModelFileView {
             throw new IllegalArgumentException("Model contains no render target: " + targetId);
         }
         return target;
+    }
+
+    /** Preserve SPM source order. Scene materials are not selectable variants. */
+    public SequencedSet<String> playerVariants() {
+        return playerVariants;
+    }
+
+    public String defaultPlayerVariant() {
+        return ModelManifestLookup.chooseTexture(this, RenderTargetIds.PLAYER, "");
+    }
+
+    public String playerVariantOrDefault(String requested) {
+        return requested != null && playerVariants.contains(requested) ? requested : defaultPlayerVariant();
     }
 
     public RenderTargetView getPlayer() {

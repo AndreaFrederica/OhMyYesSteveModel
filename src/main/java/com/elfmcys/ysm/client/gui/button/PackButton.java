@@ -1,17 +1,13 @@
 package com.elfmcys.ysm.client.gui.button;
 
 import com.elfmcys.ysm.YesSteveModel;
-import com.elfmcys.ysm.client.lang.LanguageManager;
 import com.elfmcys.ysm.model.resource.client.asset.ClientAssetBatch;
 import com.elfmcys.ysm.model.service.ClientModelService;
-import com.elfmcys.ysm.model.catalog.client.ModelPackInfo;
 import com.elfmcys.ysm.client.texture.CustomTexture;
 import com.elfmcys.ysm.client.texture.CustomTextureManager;
 import com.elfmcys.ysm.client.texture.TextureHolder;
 import com.elfmcys.ysm.model.domain.ModelPackDescriptor;
-import com.elfmcys.ysm.util.TextMeasureUtil;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.util.ResourceLocation;
@@ -25,19 +21,18 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
-public class PackButton extends Button implements AutoCloseable {
+public class PackButton extends CatalogCardButton implements AutoCloseable {
     private final static ResourceLocation ICON = new ResourceLocation(YesSteveModel.MOD_ID, "texture/default_pack_icon.png");
 
-    private final ModelPackInfo pack;
+    private final String description;
     private @Nullable CustomTexture texture;
     private TextureHolder icon;
     private boolean closed;
 
-    public PackButton(int x, int y, int width, int height, ModelPackInfo pack,
+    public PackButton(int x, int y, int width, int height, ModelPackDescriptor.LocalizedText labels,
                       @Nullable ModelPackDescriptor descriptor, ClientAssetBatch assets, Consumer<Button> onPress) {
-        super(x, y, width, height, LanguageManager.getI18n(pack, "name", pack.name()), onPress);
-        this.pack = pack;
-        this.icon = pack.icon() == null ? null : CustomTextureManager.register(pack.icon(), 10 * 20);
+        super(x, y, width, height, labels.name(), onPress);
+        this.description = labels.description();
         if (descriptor != null && descriptor.coverHash() != null) {
             assets.packCover(descriptor)
                     .whenComplete((source, error) -> Minecraft.getMinecraft().addScheduledTask(() -> {
@@ -63,59 +58,23 @@ public class PackButton extends Button implements AutoCloseable {
 
     @Override
     public void renderWidget(Minecraft mc, int mouseX, int mouseY, float frameDeltaTime) {
-        if (icon == null && pack.icon() != null) {
-            icon = CustomTextureManager.register(pack.icon(), 10 * 20);
-        }
-        FontRenderer font = mc.fontRenderer;
-
-        int backgroundColor = 0xFF_9B51E0;
-        this.drawGradientRect(this.x, this.y, this.x + this.width, this.y + this.height, backgroundColor, backgroundColor);
-
+        drawRect(x, y, x + width, y + height, isMouseOver() ? 0xD0484848 : 0xB0383838);
+        GlStateManager.color(1, 1, 1, 1);
         GlStateManager.enableBlend();
-        GlStateManager.tryBlendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA, GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ZERO);
-        if (icon == null) {
-            mc.getTextureManager().bindTexture(ICON);
-            drawModalRectWithCustomSizedTexture(this.x, this.y, 0, 0, this.width,
-                    this.height, this.width, this.height);
-        } else {
-            mc.getTextureManager().bindTexture(icon.id());
-            drawModalRectWithCustomSizedTexture(this.x, this.y, 0, 0, this.width,
-                    this.height, this.width, this.height);
-        }
+        mc.getTextureManager().bindTexture(icon == null ? ICON : icon.id());
+        drawModalRectWithCustomSizedTexture(x, y, 0, 0, width, height, width, height);
         GlStateManager.disableBlend();
-
-        String message = this.getMessage();
-        List<String> split = TextMeasureUtil.split(font, message, 45);
-        if (split.size() > 1) {
-            renderCenteredString(font, split.get(0), this.x + this.width / 2, this.y + this.height - 19, 0x555555);
-            renderCenteredString(font, split.get(1), this.x + this.width / 2, this.y + this.height - 10, 0x555555);
-        } else {
-            renderCenteredString(font, message, this.x + this.width / 2, this.y + this.height - 15, 0x555555);
-        }
-
-        if (this.isMouseOver()) {
-            int sideColor = 0xFF_E1BEE7;
-            this.drawGradientRect(this.x, this.y + 1, this.x + 1, this.y + this.height - 1, sideColor, sideColor);
-            this.drawGradientRect(this.x, this.y, this.x + this.width, this.y + 1, sideColor, sideColor);
-            this.drawGradientRect(this.x + this.width - 1, this.y + 1, this.x + this.width, this.y + this.height - 1, sideColor, sideColor);
-            this.drawGradientRect(this.x, this.y + this.height - 1, this.x + this.width, this.y + this.height, sideColor, sideColor);
-        }
+        finishCard(mc, false, false);
     }
 
     public void renderComponentTooltip(GuiScreen screen, int pMouseX, int pMouseY) {
-        String desc = LanguageManager.getI18n(pack, "description", pack.desc());
-        if (StringUtils.isBlank(desc)) {
+        if (StringUtils.isBlank(description)) {
             return;
         }
-        List<String> mutableComponents = Collections.singletonList(desc);
+        List<String> mutableComponents = Collections.singletonList(description);
         if (this.isMouseOver()) {
             screen.drawHoveringText(mutableComponents, pMouseX, pMouseY);
         }
-    }
-
-    private static void renderCenteredString(FontRenderer font, String text, int x, int y, int color) {
-        x -= font.getStringWidth(text) / 2;
-        font.drawString(text, x, y, color, false);
     }
 
     @Override

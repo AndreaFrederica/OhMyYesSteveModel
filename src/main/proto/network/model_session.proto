@@ -151,6 +151,8 @@ message SelectModelRequest {
     bool intrinsic_default = 2;
   }
   string texture_id = 3;
+  // Server publication identity, independent of local repacking. Empty for the intrinsic default.
+  bytes container_id = 4;
 }
 
 message SelectModelResult {

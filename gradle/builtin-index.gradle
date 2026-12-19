@@ -30,7 +30,6 @@ def builtinToolLauncher = javaToolchains.launcherFor {
 def configureBuiltinToolTask = { BuiltinModelToolTask task, String command ->
     task.command.set(command)
     task.toolClasspath.from(sourceSets.builtinIndexTool.runtimeClasspath)
-    task.nativeLibrary.set(ysmNativeLibraryFile)
     task.operatingSystem.set(providers.systemProperty('os.name'))
     task.architecture.set(providers.systemProperty('os.arch'))
     task.javaExecutable.set(builtinToolLauncher.map {

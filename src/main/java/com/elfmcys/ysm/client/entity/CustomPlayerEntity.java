@@ -79,8 +79,49 @@ public abstract class CustomPlayerEntity extends CustomHumanoidEntity<EntityPlay
         isExtraAnimationDirty = false;
     }
 
+    public final double updateSceneMotion(com.elfmcys.ysm.client.renderer.GeneralMeshInstance scene,
+                                          float partial, double clock) {
+        var holder = getResourceHolder();
+        if (holder.motion == null) holder.motion = new ScenePlayerMotion(this, scene);
+        return holder.motion.update(scene, partial, clock);
+    }
+
+    public final String sceneLocomotion() {
+        return ScenePlayerMotion.locomotion(getEntity());
+    }
+
+    public final void sceneQueries(java.util.Map<String, Double> queries, float partial) {
+        var player = getEntity();
+        double distance = Math.abs(player.distanceWalkedModified - player.prevDistanceWalkedModified);
+        queries.put("limb_swing", (double) (player.limbSwing - player.limbSwingAmount * (1 - partial)));
+        queries.put("limb_swing_amount", (double) (player.prevLimbSwingAmount + (player.limbSwingAmount - player.prevLimbSwingAmount) * partial));
+        queries.put("is_riding", player.isRiding() ? 1d : 0d);
+        queries.put("is_moving", distance > .001 ? 1.0 : 0.0);
+        queries.put("modified_distance_moved", (double) player.distanceWalkedModified);
+        queries.put("vertical_speed", player.motionY * 20);
+        queries.put("is_on_ground", player.onGround ? 1.0 : 0.0);
+        queries.put("is_in_water", player.isInWater() ? 1.0 : 0.0);
+        queries.put("is_sneaking", player.isSneaking() ? 1.0 : 0.0);
+        queries.put("is_sprinting", player.isSprinting() ? 1.0 : 0.0);
+        queries.put("is_sleeping", player.isPlayerSleeping() ? 1.0 : 0.0);
+        queries.put("is_gliding", player.isElytraFlying() ? 1.0 : 0.0);
+        queries.put("is_flying", player.capabilities.isFlying ? 1.0 : 0.0);
+        queries.put("is_alive", player.isEntityAlive() ? 1.0 : 0.0);
+        queries.put("head_y_rotation", (double) (player.rotationYawHead - player.renderYawOffset));
+        queries.put("head_x_rotation", (double) player.rotationPitch);
+        com.elfmcys.ysm.client.animation.GeneralItemContext.putProceduralQueries(player, queries, partial);
+    }
+
+    public final void finishSceneAction() {
+        if (!isPlayingExtraAnimation()) return;
+        stopExtraAnimation();
+        clearExtraAnimationDirty();
+        if (isLocalPlayer() && NetworkHandler.isRemoteChannelPresent()) ClientProtocolGateway.stopSelfAnimation();
+    }
+
     public void playExtraAnimation(String animationName) {
-        if (getAnimation(animationName)!= null) {
+        if (isSpm() ? getModelRenderTarget().spmResources().clips().contains(animationName) : isGeneralMesh() ? com.elfmcys.ysm.client.animation.GeneralAnimationActions.resolve(
+                getModelRenderTarget(), animationName) != null : getAnimation(animationName) != null) {
             this.extraAnimationName = animationName;
             this.isPlayingExtraAnimation = true;
             this.isExtraAnimationDirty = true;
@@ -121,10 +162,7 @@ public abstract class CustomPlayerEntity extends CustomHumanoidEntity<EntityPlay
         super.postAnimationSetup(seekTime, shouldTick);
         if (localPlayer && shouldTick) {
             if (isPlayingExtraAnimation() && getCodedAnimationStates(PlayerControllerCollection.CAP_CONTROLLER) == AnimationState.IDLE) {
-                stopExtraAnimation();
-                if (NetworkHandler.isRemoteChannelPresent()) {
-                    ClientProtocolGateway.stopSelfAnimation();
-                }
+                finishSceneAction();
             }
         }
     }

@@ -157,6 +157,7 @@ final class EntityModelBinding implements AutoCloseable {
                 }
             } else if (result instanceof AcquireResult.Failed failed) {
                 desiredLease = null;
+                lease.close();
                 terminalFailure = true;
                 reportFailureOnce(content, fallbackRenderTargetId);
             }

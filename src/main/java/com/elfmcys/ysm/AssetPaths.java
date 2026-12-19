@@ -18,8 +18,8 @@ import java.util.Locale;
  * accept their root so callers can keep injecting a temporary root instead of reaching for the
  * process default.
  *
- * <p>Paths that are not asset storage stay with their own owner; native library extraction, for
- * example, is defined by {@link com.elfmcys.ysm.util.NativeLibUtil}.
+ * <p>Paths that are not asset storage stay with their own owner. OhMyYSMLib V2 owns its optional
+ * accelerator extraction and cache paths.
  */
 public final class AssetPaths {
     /** Directory of the mod inside the game and config directories. */

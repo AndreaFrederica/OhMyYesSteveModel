@@ -8,6 +8,7 @@ import com.elfmcys.ysm.model.resource.client.ModelRenderTarget;
 import com.elfmcys.ysm.model.resource.client.ResourceLease;
 import com.elfmcys.ysm.model.resource.client.ResourceRequest;
 import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import com.elfmcys.ysm.util.UnsafeUtil;
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +25,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LocalPlayerDemandTest {
     private static final BakeProfile PROFILE = new BakeProfile("test");
+
+    @Test
+    void explicitRepeatButNoAutomaticRetryAndRevocationCancelsDelayedSwitch() {
+        var clock = new AtomicLong();
+        var resources = new FakeResources();
+        var selections = new FakeSelections();
+        var pending = new CompletableFuture<Optional<ResourceLease>>();
+        resources.offline.add(pending);
+        var demand = new LocalPlayerDemand(clock::get, resources, selections);
+        demand.select(null, "");
+        demand.tick();
+        assertEquals(1, selections.sent.size());
+        demand.select(null, "");
+        assertEquals(2, selections.sent.size());
+        demand.select(hash(2), "second");
+        selections.available = false;
+        clock.set(701);
+        demand.tick();
+        assertTrue(pending.isCancelled());
+        assertEquals(2, selections.sent.size());
+        assertEquals(0, resources.onlineStarts.get());
+    }
 
     @Test
     void shortPreviousSelectionAndRemoteRequestUseStrictCurrentDwell() {
@@ -151,6 +174,11 @@ class LocalPlayerDemandTest {
     }
 
     private static final class FakeResources implements LocalPlayerDemand.ResourceAccess {
+        @Override
+        public ModelFileIdentity identity(Hash256 modelId) {
+            return new ModelFileIdentity(modelId, modelId);
+        }
+
         private final ArrayDeque<CompletableFuture<Optional<ResourceLease>>> offline =
                 new ArrayDeque<>();
         private final ArrayDeque<ResourceLease> online = new ArrayDeque<>();
@@ -184,7 +212,7 @@ class LocalPlayerDemandTest {
         private RuntimeException failure;
 
         @Override
-        public boolean available() {
+        public boolean available(Hash256 modelId, String textureId) {
             return available;
         }
 

@@ -33,7 +33,7 @@ import com.elfmcys.ysm.proto.network.ResourceFailureReason;
 import com.elfmcys.ysm.proto.network.ResourceTransferCancel;
 import com.elfmcys.ysm.proto.network.ResourceTransferFailure;
 import com.elfmcys.ysm.util.ProtoBytes;
-import java.io.ByteArrayOutputStream;
+import cc.sirrus.ysmlib.v2.sync.FragmentAssembly;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +45,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.IntPredicate;
 import us.hebi.quickbuf.ProtoMessage;
@@ -165,25 +164,13 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
             fail(child, content("Unknown metadata prefix member"), true);
             return;
         }
-        var payload = ProtoBytes.copy(message.payload());
-        var fragment = new SequenceFragment(payload, message.finalFragment());
-        var previous = member.fragments.get(message.sequence());
-        if (previous != null) {
-            if (!previous.equals(fragment)) {
-                fail(child, content("Conflicting metadata prefix fragment"), true);
-            }
+        int before = member.fragments.received();
+        if (!member.fragments.accept(message.sequence(), message.finalFragment(), message.payload(),
+                MAX_METADATA_BYTES - child.totalBytes)) {
+            fail(child, content("Conflicting or out-of-bounds metadata prefix fragment"), true);
             return;
         }
-        if (member.finalSequence != null && message.sequence() > member.finalSequence
-                || message.finalFragment() && member.finalSequence != null
-                && member.finalSequence != message.sequence()
-                || child.totalBytes + payload.length > MAX_METADATA_BYTES) {
-            fail(child, content("Metadata prefix coverage exceeds its bounds"), true);
-            return;
-        }
-        member.fragments.put(message.sequence(), fragment);
-        child.totalBytes += payload.length;
-        if (message.finalFragment()) member.finalSequence = message.sequence();
+        child.totalBytes += member.fragments.received() - before;
         completeMetadataMember(child, member);
     }
 
@@ -195,13 +182,13 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
             return;
         }
         var member = child.members.get(message.name());
-        if (member == null || !acceptRange(member, message.offset(),
-                message.finalFragment(), data)) {
+        if (member == null || !member.range.accept(message.offset(),
+                message.finalFragment(), data.nio(), MAX_CHUNK_STORED_BYTES)) {
             fail(child, content("Invalid model chunk range"), true);
             return;
         }
-        if (member.complete() && !member.delivered) {
-            try (var bytes = member.assemble()) {
+        if (member.range.complete() && !member.delivered) {
+            try (var bytes = ArrayBuffer.move(member.range.assemble())) {
                 child.receiver.accept(member.chunk, bytes);
                 member.delivered = true;
             } catch (IOException | RuntimeException failure) {
@@ -259,7 +246,7 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
             return;
         }
         if (delivery == PresentationDelivery.PRESENTATION_DELIVERY_UNAVAILABLE) {
-            if (data.size() != 0 || offset != 0 || !terminal || member.range.received != 0) {
+            if (data.size() != 0 || offset != 0 || !terminal || member.range.received() != 0) {
                 fail(child, content("Invalid unavailable presentation outcome"), true);
                 return;
             }
@@ -278,18 +265,19 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
                 return;
             }
         } else {
-            var before = member.range.received;
-            if (member.unavailable || !acceptRange(member.range, offset, terminal, data)) {
+            var before = member.range.received();
+            if (member.unavailable || !member.range.accept(offset, terminal, data.nio(),
+                    MAX_PRESENTATION_STORED_BYTES - child.totalBytes)) {
                 fail(child, content("Invalid presentation data range"), true);
                 return;
             }
-            child.totalBytes += member.range.received - before;
+            child.totalBytes += member.range.received() - before;
             if (child.totalBytes > MAX_PRESENTATION_STORED_BYTES) {
                 fail(child, content("Presentation data exceeds its aggregate bound"), true);
                 return;
             }
             if (member.range.complete() && !member.delivered) {
-                try (var bytes = member.range.assemble()) {
+                try (var bytes = ArrayBuffer.move(member.range.assemble())) {
                     child.receiver.accept(member.descriptor,
                             new RemotePresentationFetcher.Data(bytes));
                     member.delivered = true;
@@ -303,16 +291,8 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
     }
 
     private void completeMetadataMember(MetadataChild child, MetadataMember member) {
-        if (member.delivered || member.finalSequence == null
-                || member.finalSequence >= MAX_FRAGMENT_RECORDS
-                || member.fragments.size() != member.finalSequence + 1) return;
-        var output = new ByteArrayOutputStream();
-        for (var sequence = 0; sequence <= member.finalSequence; sequence++) {
-            var fragment = member.fragments.get(sequence);
-            if (fragment == null) return;
-            output.writeBytes(fragment.payload);
-        }
-        try (var bytes = ArrayBuffer.move(output.toByteArray())) {
+        if (member.delivered || !member.fragments.complete()) return;
+        try (var bytes = ArrayBuffer.move(member.fragments.assemble())) {
             child.receiver.accept(member.identity, bytes);
             member.delivered = true;
         } catch (IOException | RuntimeException failure) {
@@ -320,37 +300,6 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
             return;
         }
         if (child.members.values().stream().allMatch(value -> value.delivered)) complete(child);
-    }
-
-    private static boolean acceptRange(
-            RangeMember member, long offset, boolean terminal, UniBuffer data) {
-        if (offset < 0 || data.size() <= 0) return false;
-        final long end;
-        try {
-            end = Math.addExact(offset, data.size());
-        } catch (ArithmeticException overflow) {
-            return false;
-        }
-        if (end > member.expectedSize
-                || member.exactSize && terminal && end != member.expectedSize) return false;
-        byte[] payload;
-        try (var source = data.acquireArray()) {
-            payload = Arrays.copyOfRange(source.array(), source.arrayOffset(),
-                    source.arrayOffset() + source.size());
-        }
-        var previous = member.fragments.get(offset);
-        var range = new RangeFragment(payload, terminal);
-        if (previous != null) return previous.equals(range);
-        var lower = member.fragments.lowerEntry(offset);
-        if (lower != null && lower.getKey() + lower.getValue().payload.length > offset) return false;
-        var higher = member.fragments.ceilingEntry(offset);
-        if (higher != null && end > higher.getKey()) return false;
-        if (member.finalEnd != null && (end > member.finalEnd
-                || terminal && member.finalEnd != end)) return false;
-        member.fragments.put(offset, range);
-        member.received += payload.length;
-        if (terminal) member.finalEnd = end;
-        return true;
     }
 
     private <T extends PendingChild> T typed(long id, Class<T> type) {
@@ -864,8 +813,8 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
 
     private static final class MetadataMember implements Deliverable {
         private final ModelFileIdentity identity;
-        private final TreeMap<Integer, SequenceFragment> fragments = new TreeMap<>();
-        private Integer finalSequence;
+        private final FragmentAssembly fragments = new FragmentAssembly(
+                FragmentAssembly.Address.SEQUENCE, MAX_FRAGMENT_RECORDS, MAX_METADATA_BYTES, false);
         private boolean delivered;
 
         private MetadataMember(ModelFileIdentity identity) {
@@ -878,12 +827,13 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
         }
     }
 
-    private static final class ModelMember extends RangeMember implements Deliverable {
+    private static final class ModelMember implements Deliverable {
+        private final FragmentAssembly range;
         private final AssetContainerView.ChunkInfo chunk;
         private boolean delivered;
 
         private ModelMember(AssetContainerView.ChunkInfo chunk) {
-            super(chunk.size());
+            range = new FragmentAssembly(FragmentAssembly.Address.BYTE_OFFSET, MAX_FRAGMENT_RECORDS, chunk.size(), true);
             this.chunk = chunk;
         }
 
@@ -895,76 +845,14 @@ final class ClientAssetTransfer implements RemoteChunkFetcher, RemoteMetadataFet
 
     private static final class PresentationMember {
         private final RemotePresentationFetcher.Member descriptor;
-        private final RangeMember range;
+        private final FragmentAssembly range;
         private boolean unavailable;
         private boolean delivered;
 
         private PresentationMember(RemotePresentationFetcher.Member descriptor, long expectedSize,
                                    boolean exactSize) {
             this.descriptor = descriptor;
-            this.range = new RangeMember(expectedSize, exactSize);
-        }
-    }
-
-    private static class RangeMember {
-        private final long expectedSize;
-        private final boolean exactSize;
-        private final TreeMap<Long, RangeFragment> fragments = new TreeMap<>();
-        private long received;
-        private Long finalEnd;
-
-        private RangeMember(long expectedSize) {
-            this(expectedSize, true);
-        }
-
-        private RangeMember(long expectedSize, boolean exactSize) {
-            this.expectedSize = expectedSize;
-            this.exactSize = exactSize;
-        }
-
-        final boolean complete() {
-            if (finalEnd == null || received != finalEnd
-                    || exactSize && finalEnd != expectedSize) return false;
-            long next = 0;
-            for (var fragment : fragments.entrySet()) {
-                if (fragment.getKey() != next) return false;
-                next += fragment.getValue().payload.length;
-            }
-            return next == finalEnd;
-        }
-
-        final UniBuffer assemble() {
-            var output = ArrayBuffer.allocate(Math.toIntExact(finalEnd));
-            var target = output.nio();
-            fragments.values().forEach(fragment -> target.put(fragment.payload));
-            target.flip();
-            return output;
-        }
-    }
-
-    private record SequenceFragment(byte[] payload, boolean terminal) {
-        @Override
-        public boolean equals(Object other) {
-            return other instanceof SequenceFragment fragment
-                    && terminal == fragment.terminal && Arrays.equals(payload, fragment.payload);
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * Arrays.hashCode(payload) + Boolean.hashCode(terminal);
-        }
-    }
-
-    private record RangeFragment(byte[] payload, boolean terminal) {
-        @Override
-        public boolean equals(Object other) {
-            return other instanceof RangeFragment fragment
-                    && terminal == fragment.terminal && Arrays.equals(payload, fragment.payload);
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * Arrays.hashCode(payload) + Boolean.hashCode(terminal);
+            this.range = new FragmentAssembly(FragmentAssembly.Address.BYTE_OFFSET, MAX_FRAGMENT_RECORDS, expectedSize, exactSize);
         }
     }
 

@@ -1,0 +1,7 @@
+<mui:container xmlns:mui="urn:mui" xmlns:ysm="urn:ysm" id="extra-player">
+    <mui:container id="dock" class="panel"/>
+    <mui:text id="readout" class="muted" scale="0.9"/>
+    <ysm:tool action="toggle"/>
+    <ysm:tool action="reset"/>
+    <ysm:tool action="done"/>
+</mui:container>

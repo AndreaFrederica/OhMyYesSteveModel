@@ -10,6 +10,26 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class CatalogModelPreviewAnimationStateTest {
     @Test
+    void spmResolvesOnlyAvailableInteractionsAndReplaysOnce() {
+        var info = new PreviewAnimationInfo();
+        var clips = java.util.List.of("empty", "pose", "hover", "focus");
+        info.setPreview("pose");
+        info.setFocus(AnimationRegister.EMPTY);
+        info.setHover(AnimationRegister.EMPTY);
+        assertEquals("pose", info.resolveClip(clips));
+        info.setHover("hover");
+        info.setFocus("missing");
+        assertEquals("hover", info.resolveClip(clips));
+        info.setFocus("focus");
+        assertEquals("focus", info.resolveClip(clips));
+        info.playPreview("pose");
+        assertEquals(false, info.consumeReplay("focus"));
+        assertEquals(true, info.consumeReplay("pose"));
+        assertEquals(false, info.consumeReplay("pose"));
+        assertEquals("idle", info.resolveClip(java.util.List.of()));
+    }
+
+    @Test
     void appliesPreviewHoverFadeoutAndFocusAnimations() {
         var fadeoutLoads = new AtomicInteger();
         var state = new CatalogModelPreviewAnimationState();

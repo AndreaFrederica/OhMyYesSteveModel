@@ -72,6 +72,20 @@ public class ParticleSpawner {
 
     private static void spawnParticle(IContext<Entity> context, String id, Vector3d pos, Vector3d delta,
                                        double particleSpeed, int count, int particleLifeTime, boolean absPos, Random random) {
+        spawnParticle(context.entity(), context, id, pos, delta, particleSpeed, count, particleLifeTime, absPos, random);
+    }
+
+    public static void spawnCpmParticle(Entity entity, cc.sirrus.ysmlib.cpm.CpmFeatures.Spawn spawn) {
+        if (entity == null || entity.world == null || !entity.world.isRemote || spawn == null || spawn.name().isBlank()) return;
+        var p = spawn.position();
+        var v = spawn.velocity();
+        spawnParticle(entity, null, spawn.name(), new Vector3d(p[0]/16, p[1]/16, p[2]/16),
+                new Vector3d(v[0], v[1], v[2]), spawn.speed(), Math.min(256, spawn.count()),
+                Math.max(1, spawn.lifetime()), false, java.util.concurrent.ThreadLocalRandom.current());
+    }
+
+    private static void spawnParticle(Entity entity, IContext<Entity> context, String id, Vector3d pos, Vector3d delta,
+                                      double particleSpeed, int count, int particleLifeTime, boolean absPos, Random random) {
         ParticleOptions cachedOptions = PARTICLE_OPTIONS_CACHE.getIfPresent(id);
         if (cachedOptions == null) {
             cachedOptions = parse(id, context);
@@ -80,7 +94,6 @@ public class ParticleSpawner {
         if (cachedOptions.id() == -1) {
             return;
         }
-        Entity entity = context.entity();
         ParticleOptions particleOptions = cachedOptions;
         ParticleManager particleEngine = Minecraft.getMinecraft().effectRenderer;
         if (count == 0) {
@@ -147,7 +160,7 @@ public class ParticleSpawner {
     private static ParticleOptions parse(String id, IContext<?> context) {
         String[] tokens = StringUtils.split(id);
         if (tokens == null || tokens.length == 0) {
-            context.debugPrint("Particle id is empty in '%s'.", id);
+            if (context != null) context.debugPrint("Particle id is empty in '%s'.", id);
             return ParticleOptions.INVALID;
         }
 
@@ -155,11 +168,11 @@ public class ParticleSpawner {
         // 忽略 namespace
         EnumParticleTypes type = EnumParticleTypes.getByName(location[1]);
         if (type == null) {
-            context.debugPrint("Particle '%s' is not registered.", tokens[0]);
+            if (context != null) context.debugPrint("Particle '%s' is not registered.", tokens[0]);
             return ParticleOptions.INVALID;
         }
         if (tokens.length - 1 != type.getArgumentCount()) {
-            context.debugPrint("Particle '%s' (%s) expects %d parameter(s) but received %d.",
+            if (context != null) context.debugPrint("Particle '%s' (%s) expects %d parameter(s) but received %d.",
                     tokens[0], type.getParticleName(), type.getArgumentCount(), tokens.length - 1);
             return ParticleOptions.INVALID;
         }
@@ -170,7 +183,7 @@ public class ParticleSpawner {
             try {
                 params[i] = Integer.parseInt(param);
             } catch (NumberFormatException ignored) {
-                context.debugPrint("Particle '%s' (%s) has invalid parameter #%d '%s'; expected an integer.",
+                if (context != null) context.debugPrint("Particle '%s' (%s) has invalid parameter #%d '%s'; expected an integer.",
                         tokens[0], type.getParticleName(), i + 1, param);
                 return ParticleOptions.INVALID;
             }

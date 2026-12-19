@@ -110,8 +110,14 @@ public final class ConvertedSourceIndexStore {
             merged.keySet().removeIf(path -> path.startsWith(namespace + "/"));
         }
         for (var entry : entries) {
-            var namespace = entry.rawRelativePath().substring(
-                    0, entry.rawRelativePath().indexOf('/'));
+            Objects.requireNonNull(entry, "entry");
+            var rawPath = entry.rawRelativePath();
+            var separator = rawPath.indexOf('/');
+            if (separator <= 0 || separator == rawPath.length() - 1) {
+                throw new IllegalArgumentException(
+                        "Converted-source entry must be scoped under a namespace");
+            }
+            var namespace = rawPath.substring(0, separator);
             if (!rootNamespaces.contains(namespace)) {
                 throw new IllegalArgumentException(
                         "Index entry is outside the replaced namespaces");

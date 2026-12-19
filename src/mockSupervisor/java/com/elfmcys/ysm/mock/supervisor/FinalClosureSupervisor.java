@@ -65,7 +65,7 @@ public final class FinalClosureSupervisor {
         var fullTestResults = absolute(args[10]);
         var processorTestResults = absolute(args[11]);
         var supervisorTestResults = absolute(args[12]);
-        var nativeRoot = absolute(args[13]);
+        var runtimeJar = absolute(args[13]);
         var workspaceRoot = taskRoot.getParent().getParent().getParent();
         var docsRoot = workspaceRoot.resolve("docs-new");
 
@@ -76,7 +76,7 @@ public final class FinalClosureSupervisor {
 
         try {
             var docsRevision = docsBaselineHead(taskRoot);
-            var nativeCandidate = NativeCandidateIdentity.load(taskRoot);
+            var runtimeCandidate = RuntimeCandidateIdentity.load(runtimeJar);
             copyTree(domainInput, outputRoot.resolve("domain"));
             copyTree(smokeInput, outputRoot.resolve("classpath-smoke"));
             copyTree(systemInput, outputRoot.resolve("classpath-system"));
@@ -86,20 +86,20 @@ public final class FinalClosureSupervisor {
                     Map.of(), Map.of());
             var smokeIdentity = new ExpectedIdentity(javaRevision, implementationRevision,
                     Map.of("docs", docsRevision), Map.of());
-            var nativeIdentity = new ExpectedIdentity(javaRevision, implementationRevision,
-                    Map.of("docs", docsRevision, "native", nativeCandidate.revision()),
-                    Map.of("nativeLibrarySha256", nativeCandidate.runtimeLibrarySha256(),
-                            "nativeCandidateManifestSha256",
-                            nativeCandidate.manifestSha256()));
+            var runtimeIdentity = new ExpectedIdentity(javaRevision, implementationRevision,
+                    Map.of("docs", docsRevision, "spmCore", runtimeCandidate.revision()),
+                    Map.of("runtimeLibrarySha256", runtimeCandidate.runtimeLibrarySha256(),
+                            "runtimeCandidateManifestSha256",
+                            runtimeCandidate.manifestSha256()));
             var domain = inspectGroup(outputRoot.resolve("domain"), domainIdentity);
             var smoke = inspectGroup(outputRoot.resolve("classpath-smoke"), smokeIdentity);
-            var system = inspectGroup(outputRoot.resolve("classpath-system"), nativeIdentity);
-            var exact = inspectGroup(outputRoot.resolve("classpath-exact-100"), nativeIdentity);
+            var system = inspectGroup(outputRoot.resolve("classpath-system"), runtimeIdentity);
+            var exact = inspectGroup(outputRoot.resolve("classpath-exact-100"), runtimeIdentity);
             var hostPath = taskRoot.resolve("implement/evidence/i-11/pass");
             var host = inspectGroup(hostPath, new ExpectedIdentity(
                     HOST_DISPOSITION_JAVA_REVISION,
                     HOST_DISPOSITION_IMPLEMENTATION_REVISION,
-                    Map.of("docs", docsRevision, "native", nativeCandidate.revision()),
+                    Map.of("docs", docsRevision, "spmCore", runtimeCandidate.revision()),
                     Map.of()));
 
             var required = new LinkedHashMap<String, ScenarioAudit>();
@@ -122,8 +122,8 @@ public final class FinalClosureSupervisor {
             var docsAudit = auditDocs(taskRoot, docsRoot, projectRoot, docsManifest);
             writeNew(outputRoot.resolve("docs-new-audit.json"), docsAudit);
 
-            var changeAudit = auditChanges(projectRoot, nativeRoot, baselineJavaRevision,
-                    outputRoot.resolve("classpath-system"), nativeCandidate);
+            var changeAudit = auditChanges(projectRoot, runtimeJar, baselineJavaRevision,
+                    outputRoot.resolve("classpath-system"), runtimeCandidate);
             writeNew(outputRoot.resolve("change-closure.json"), changeAudit);
 
             var tests = List.of(
@@ -149,7 +149,7 @@ public final class FinalClosureSupervisor {
             var run = new LinkedHashMap<String, Object>();
             run.put("authorityRevisions", Map.of(
                     "java", javaRevision,
-                    "native", nativeCandidate.revision(),
+                    "spmCore", runtimeCandidate.revision(),
                     "docs", git(docsRoot, "rev-parse", "HEAD")));
             run.put("command", List.of("./gradlew modelManagementMockFinal",
                     "dependencies: test, processorTest, domain, classpath smoke/full/exact-100, packaging"));
@@ -477,10 +477,10 @@ public final class FinalClosureSupervisor {
                 || text.contains("implement/documentation-candidate");
     }
 
-    private static ChangeAudit auditChanges(Path projectRoot, Path nativeRoot,
+    private static ChangeAudit auditChanges(Path projectRoot, Path runtimeJar,
                                              String baselineJavaRevision,
                                              Path systemEvidence,
-                                             NativeCandidateIdentity nativeCandidate)
+                                             RuntimeCandidateIdentity runtimeCandidate)
             throws IOException {
         var currentJava = git(projectRoot, "rev-parse", "HEAD");
         var diffLines = lines(git(projectRoot, "diff", "--name-status",
@@ -496,10 +496,7 @@ public final class FinalClosureSupervisor {
                 "--untracked-files=normal"));
         var taskOwnedDirty = javaStatus.stream()
                 .filter(line -> !USER_OWNED_JAVA_STATUS.contains(line)).toList();
-        var nativeHead = git(nativeRoot, "rev-parse", "HEAD");
-        var nativeStatus = lines(git(nativeRoot, "status", "--porcelain=v1",
-                "--untracked-files=normal"));
-
+        runtimeCandidate.verifyRuntimeLibrary(runtimeJar);
         var productionDiff = git(projectRoot, "diff", "--unified=0",
                 baselineJavaRevision + ".." + currentJava, "--", "src/main/java");
         var forbiddenProductionLines = addedLines(productionDiff).stream()
@@ -522,16 +519,15 @@ public final class FinalClosureSupervisor {
                 "LegacyClasspath is a Gradle physical configuration name, not a product compatibility track",
                 "Socket timeouts and polling sleeps are harness deadlock guards, not production recovery");
         var pass = taskOwnedDirty.isEmpty()
-                && nativeCandidateMatches(nativeCandidate, nativeHead, nativeStatus)
                 && forbiddenProductionLines.isEmpty()
                 && forbiddenCategories.isEmpty()
                 && sideAudit.valid();
         return new ChangeAudit(pass, baselineJavaRevision, currentJava,
                 List.copyOf(diffLines), immutableLists(categories),
                 List.copyOf(javaStatus), List.copyOf(taskOwnedDirty),
-                nativeCandidate.revision(), nativeHead, List.copyOf(nativeStatus),
-                nativeCandidate.manifestPath(), nativeCandidate.manifestSha256(),
-                nativeCandidate.runtimeLibrarySha256(),
+                runtimeCandidate.revision(), runtimeJar.toString(),
+                runtimeCandidate.manifestPath(), runtimeCandidate.manifestSha256(),
+                runtimeCandidate.runtimeLibrarySha256(),
                 List.copyOf(forbiddenProductionLines),
                 List.copyOf(forbiddenCategories), sideAudit,
                 productionSeams, compatibility,
@@ -615,7 +611,7 @@ public final class FinalClosureSupervisor {
                 "implementation", implementationRevision));
         result.put("authorityRevisions", Map.of(
                 "java", javaRevision,
-                "native", changes.nativeBaseline(),
+                "spmCore", changes.spmRevision(),
                 "docs", docs.current().get("head")));
         result.put("aggregateVerdict", allPass ? "Pass"
                 : anyFail ? "Fail" : "Unreviewable");
@@ -1145,13 +1141,6 @@ public final class FinalClosureSupervisor {
                 "docs baseline HEAD");
     }
 
-    static boolean nativeCandidateMatches(NativeCandidateIdentity candidate,
-                                          String actualRevision,
-                                          List<String> workingTreeStatus) {
-        return candidate.revision().equals(actualRevision)
-                && workingTreeStatus.isEmpty();
-    }
-
     private static List<String> lines(String text) {
         if (text == null || text.isBlank()) {
             return List.of();
@@ -1339,11 +1328,10 @@ public final class FinalClosureSupervisor {
                                Map<String, List<String>> categories,
                                List<String> javaWorkingTree,
                                List<String> taskOwnedDirty,
-                               String nativeBaseline, String nativeCandidate,
-                               List<String> nativeWorkingTree,
-                               String nativeCandidateManifest,
-                               String nativeCandidateManifestSha256,
-                               String nativeRuntimeLibrarySha256,
+                               String spmRevision, String runtimeJar,
+                               String runtimeCandidateManifest,
+                               String runtimeCandidateManifestSha256,
+                               String runtimeLibrarySha256,
                                List<String> forbiddenProductionMechanisms,
                                List<String> forbiddenChangeCategories,
                                SideAudit sideClosure,

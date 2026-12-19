@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FinalClosureSupervisorTest {
     private static final String JAVA_REVISION = "a".repeat(40);
-    private static final String NATIVE_REVISION = "b".repeat(40);
+    private static final String SPM_REVISION = "b".repeat(40);
 
     @Test
     void docsVerdictCoversEveryContractBranch() {
@@ -429,46 +429,45 @@ class FinalClosureSupervisorTest {
     }
 
     @Test
-    void nativeManifestRejectsSwappedRuntimeLibrary(@TempDir Path taskRoot)
-            throws Exception {
-        var expectedLibrary = "native-candidate".getBytes(StandardCharsets.UTF_8);
-        var swappedLibrary = "swapped-library".getBytes(StandardCharsets.UTF_8);
-        var candidate = nativeCandidate(taskRoot, expectedLibrary);
-        var runtime = taskRoot.resolve("runtime.dll");
-        Files.write(runtime, expectedLibrary);
-        assertDoesNotThrow(() -> candidate.verifyRuntimeLibrary(runtime));
-        Files.write(runtime, swappedLibrary);
-        assertThrows(IOException.class, () -> candidate.verifyRuntimeLibrary(runtime));
+    void runtimeIdentityRejectsSwappedJar(@TempDir Path taskRoot) throws Exception {
+        var jar = taskRoot.resolve("runtime.jar");
+        try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            for (String name : List.of("cc/sirrus/ysmlib/YsmRuntime.class", "cc/sirrus/ysmlib/v2/ModelLibrary.class",
+                    "META-INF/ysmlib/spm-core.lock.json")) {
+                out.putNextEntry(new java.util.jar.JarEntry(name));
+                out.write(EvidenceJson.canonicalBytes(Map.of("sourceRevision", SPM_REVISION)));
+                out.closeEntry();
+            }
+        }
+        var candidate = RuntimeCandidateIdentity.load(jar);
+        assertEquals(SPM_REVISION, candidate.revision());
+        assertDoesNotThrow(() -> candidate.verifyRuntimeLibrary(jar));
+        Files.writeString(jar, "swapped");
+        assertThrows(IOException.class, () -> candidate.verifyRuntimeLibrary(jar));
     }
 
     @Test
-    void nativeSourceClosureRejectsDirtyOrWrongCandidate(@TempDir Path taskRoot)
-            throws Exception {
-        var candidate = nativeCandidate(taskRoot,
-                "native-candidate".getBytes(StandardCharsets.UTF_8));
-        assertTrue(FinalClosureSupervisor.nativeCandidateMatches(
-                candidate, NATIVE_REVISION, List.of()));
-        assertFalse(FinalClosureSupervisor.nativeCandidateMatches(
-                candidate, "c".repeat(40), List.of()));
-        assertFalse(FinalClosureSupervisor.nativeCandidateMatches(
-                candidate, NATIVE_REVISION, List.of(" M native-test.cpp")));
+    void runtimeIdentityRequiresV2Entries(@TempDir Path taskRoot) throws Exception {
+        var jar = taskRoot.resolve("empty.jar");
+        try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) { out.finish(); }
+        assertThrows(IOException.class, () -> RuntimeCandidateIdentity.load(jar));
     }
 
     @Test
-    void authorityIdentityRejectsWrongNativeRevision() {
+    void authorityIdentityRejectsWrongSpmRevision() {
         var source = json(Map.of(
                 "authorityRevisions", Map.of(
                         "java", JAVA_REVISION,
-                        "native", "c".repeat(40)),
-                "configuration", Map.of("nativeLibrarySha256", "d".repeat(64)),
+                        "spmCore", "c".repeat(40)),
+                "configuration", Map.of("runtimeLibrarySha256", "d".repeat(64)),
                 "revisions", Map.of(
                         "taskContext", 3,
                         "decision", 3,
                         "contract", 2,
                         "implementation", 18)));
         var expected = new FinalClosureSupervisor.ExpectedIdentity(
-                JAVA_REVISION, 18, Map.of("native", NATIVE_REVISION),
-                Map.of("nativeLibrarySha256", "d".repeat(64)));
+                JAVA_REVISION, 18, Map.of("spmCore", SPM_REVISION),
+                Map.of("runtimeLibrarySha256", "d".repeat(64)));
         assertThrows(IOException.class, () -> FinalClosureSupervisor.verifyIdentity(
                 source, expected, "mutated scenario"));
     }
@@ -528,26 +527,6 @@ class FinalClosureSupervisorTest {
                 .verifyCurrentRevisionDispositions(current, 21));
         assertThrows(IOException.class, () -> FinalClosureSupervisor
                 .verifyCurrentRevisionDispositions(stale, 21));
-    }
-
-    private static NativeCandidateIdentity nativeCandidate(
-            Path taskRoot, byte[] expectedLibrary) throws Exception {
-        var provenancePath = taskRoot.resolve("implement/evidence/native-run.json");
-        var libraryHash = EvidenceJson.sha256(expectedLibrary);
-        var provenanceBytes = EvidenceJson.canonicalBytes(Map.of(
-                "authorityRevisions", Map.of("native", NATIVE_REVISION),
-                "configuration", Map.of("nativeLibrarySha256", libraryHash)));
-        write(provenancePath, provenanceBytes);
-        var manifest = Map.of(
-                "schema", "MMR-NATIVE-CANDIDATE-1",
-                "nativeRevision", NATIVE_REVISION,
-                "runtimeLibrarySha256", libraryHash,
-                "provenance", Map.of(
-                        "artifact", "implement/evidence/native-run.json",
-                        "sha256", EvidenceJson.sha256(provenanceBytes)));
-        write(taskRoot.resolve("implement/native-candidate.json"),
-                EvidenceJson.canonicalBytes(manifest));
-        return NativeCandidateIdentity.load(taskRoot);
     }
 
     private static FinalClosureSupervisor.ScenarioAudit scenario(

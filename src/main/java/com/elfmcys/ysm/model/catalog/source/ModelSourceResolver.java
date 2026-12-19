@@ -2,10 +2,14 @@ package com.elfmcys.ysm.model.catalog.source;
 
 import com.elfmcys.ysm.format.AssetLoadException;
 import com.elfmcys.ysm.format.parser.RawModelDiagnostic;
+import com.elfmcys.ysm.format.parser.RawCompileResult;
+import com.elfmcys.ysm.model.catalog.SpmModelImporter;
+import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.catalog.GenericMeshModelImporter;
+import com.elfmcys.ysm.model.catalog.CpmModelImporter;
 import com.elfmcys.ysm.model.catalog.RawModelImporter;
 import com.elfmcys.ysm.model.catalog.content.DirectContainerAdmission;
 import com.elfmcys.ysm.model.catalog.snapshot.CatalogIndexEntry;
-import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import com.elfmcys.ysm.model.storage.ConvertedObjectStore;
 import com.elfmcys.ysm.model.storage.ConvertedSourceIndex;
 import com.elfmcys.ysm.model.storage.ConvertedSourceIndexStore;
@@ -26,6 +30,10 @@ import java.util.Optional;
 import java.util.Set;
 
 public final class ModelSourceResolver {
+    private static final String GENERIC_CACHE_PROFILE = ".generic-v4-native/";
+    private static final String CPM_CACHE_PROFILE = ".cpm-v8-rig/";
+    private final GenericMeshModelImporter genericImporter = new GenericMeshModelImporter();
+    private final CpmModelImporter cpmImporter = new CpmModelImporter();
     private final RawModelImporter importer;
     private final LegacyModelImporter legacyImporter;
     private final ConvertedSourceIndexStore indexes;
@@ -53,13 +61,15 @@ public final class ModelSourceResolver {
         if (observation.key().sourceKind() == ModelSourceKind.DIRECT_CONTAINER) {
             return validateDirect(observation, location);
         }
-        if (observation.key().sourceKind() == ModelSourceKind.LEGACY_ARCHIVE) {
-            return resolveLegacy(observation, location);
-        }
         if (observation.key().sourceKind() == ModelSourceKind.UNSUPPORTED_YSM) {
             throw new ModelSourceException("Unsupported .ysm container");
         }
 
+        return resolvePackage(observation, location);
+    }
+
+    private Resolution resolveRawCompatibility(SourceObservation observation, CatalogModelLocation location)
+            throws CatalogBuildException {
         var rawRelativePath = observation.key().root().rootKind().namespace()
                 + "/" + observation.key().relativePath().value();
         try (var captured = importer.capture(observation.absolutePath())) {
@@ -110,7 +120,7 @@ public final class ModelSourceResolver {
                 var content = ManagedContainer.openDirect(
                         observation.absolutePath(), location);
                 try {
-                    DirectContainerAdmission.requireEmbeddedPreview(content);
+                    DirectContainerAdmission.requirePublishable(content);
                     return new MaterializedResolution(new CatalogIndexEntry(
                             content.representation().identity(), location,
                             observation.absolutePath()), content,
@@ -154,7 +164,7 @@ public final class ModelSourceResolver {
         try {
             var content = ManagedContainer.openDirect(observation.absolutePath(), location);
             try {
-                DirectContainerAdmission.requireEmbeddedPreview(content);
+                DirectContainerAdmission.requirePublishable(content);
                 return new Resolution(new CatalogIndexEntry(
                         content.representation().identity(), location, observation.absolutePath()),
                         Optional.empty(), List.of());
@@ -234,49 +244,128 @@ public final class ModelSourceResolver {
         }
     }
 
-    private Resolution resolveLegacy(
-            SourceObservation observation, CatalogModelLocation location)
+    @FunctionalInterface
+    private interface PackageWriter {
+        RawCompileResult write(Path directory) throws IOException;
+    }
+
+    private Resolution resolvePackage(SourceObservation observation, CatalogModelLocation location)
             throws CatalogBuildException {
-        var sourcePath = observation.key().root().rootKind().namespace()
-                + "/" + observation.key().relativePath().value();
-        Path temporaryDirectory = null;
+        var kind = observation.key().sourceKind();
+        var path = observation.absolutePath();
+        var rawRelativePath = rawRelativePath(observation);
         try {
-            Files.createDirectories(objects.temporaryRoot());
-            temporaryDirectory = Files.createTempDirectory(
-                    objects.temporaryRoot(), "legacy-convert-");
-            var staged = legacyImporter.stage(
-                    observation.absolutePath(), temporaryDirectory);
-            final ModelFileIdentity object;
-            try {
-                object = objects.commit(staged, location);
-            } catch (IOException | RuntimeException failure) {
-                throw LegacyModelImportException.publicationFailure(
-                        "Failed to commit converted legacy model", failure);
+            final Hash256 hash;
+            final PackageWriter writer;
+            switch (kind) {
+                case CURRENT_RAW_DIRECTORY, CURRENT_RAW_ARCHIVE -> {
+                    // Builtin models are contract-bound to builtin-index.json
+                    // (hashed and default-animation-filtered by ModelParser).
+                    if (location.rootKind() == CatalogRootKind.BUILTIN) {
+                        return resolveRawCompatibility(observation, location);
+                    }
+                    final Optional<SpmModelImporter> source;
+                    try {
+                        source = SpmModelImporter.captureRaw(path);
+                    } catch (FileSystemException failure) {
+                        throw failure;
+                    } catch (IOException invalid) {
+                        throw new ModelSourceException("Invalid raw YSM source", invalid);
+                    }
+                    if (source.isEmpty()) return resolveRawCompatibility(observation, location);
+                    hash = source.get().modelHash();
+                    writer = source.get()::convert;
+                    rawRelativePath = observation.key().root().rootKind().namespace()
+                            + "/.spm-raw-v2/" + observation.key().relativePath().value();
+                }
+                case SPM_SOURCE, LEGACY_ARCHIVE -> {
+                    final SpmModelImporter source;
+                    try {
+                        source = kind == ModelSourceKind.LEGACY_ARCHIVE
+                                ? new SpmModelImporter(path, LegacyModelImporter.MAX_SOURCE_BYTES) : SpmModelImporter.capturePack(path);
+                    } catch (FileSystemException failure) {
+                        throw failure;
+                    } catch (IOException invalid) {
+                        throw new ModelSourceException("Invalid or unstable SPM source", invalid);
+                    }
+                    hash = source.modelHash();
+                    if (kind == ModelSourceKind.LEGACY_ARCHIVE) {
+                        // Compatibility projection preserves the archive's embedded model id, so
+                        // bind the conversion index itself to this exact source snapshot.
+                        rawRelativePath = observation.key().root().rootKind().namespace()
+                                + "/.spm-v3-v3/" + legacyImporter.profile() + "/" + hash + "/" + observation.key().relativePath().value();
+                        writer = directory -> source.convertHistorical(directory, legacyImporter);
+                    } else writer = source::convert;
+                }
+                case CPM_RAW_DIRECTORY, CPM_RAW_ARCHIVE -> {
+                    var source = cpmImporter.capture(path);
+                    hash = new Hash256(source.identity());
+                    rawRelativePath = observation.key().root().rootKind().namespace()
+                            + "/" + CPM_CACHE_PROFILE + observation.key().relativePath().value();
+                    writer = directory -> cpmImporter.convert(source, directory);
+                }
+                case GENERIC_RAW_FILE, GENERIC_UNITY_PACKAGE, GENERIC_WORKSPACE_ARCHIVE -> {
+                    var source = genericImporter.capture(path);
+                    hash = source.modelHash();
+                    writer = directory -> genericImporter.convert(source, directory);
+                }
+                default -> throw new IllegalArgumentException("Unexpected package kind: " + kind);
             }
-            var sourceIndex = new ConvertedSourceIndex(
-                    object, sourcePath, indexes.fullModVersion());
-            var catalogEntry = new CatalogIndexEntry(
-                    object, location,
-                    objects.objectPath(object.modelId(), object.containerId()));
-            return new Resolution(
-                    catalogEntry, Optional.of(sourceIndex), List.of());
-        } catch (LegacyModelImportException failure) {
-            throw new ModelSourceException(
-                    "Legacy model import failed with status " + failure.statusCode(), failure);
-        } catch (FileSystemException | SecurityException failure) {
-            throw new CatalogInfrastructureException(
-                    "Failed to access legacy conversion storage", failure);
-        } catch (IOException failure) {
-            throw new CatalogInfrastructureException(
-                    "Failed to publish converted legacy model", failure);
-        } finally {
-            if (temporaryDirectory != null) {
-                try {
-                    deleteTree(temporaryDirectory);
-                } catch (IOException cleanupFailure) {
-                    // A failed best-effort cleanup must not change publication authority.
+            var indexed = indexes.find(rawRelativePath).filter(entry ->
+                    kind == ModelSourceKind.LEGACY_ARCHIVE || entry.modelId().equals(hash));
+            if (indexed.isPresent()) {
+                var existing = objects.findIdentity(indexed.get());
+                if (existing.isPresent()) {
+                    var identity = existing.get();
+                    return new Resolution(new CatalogIndexEntry(identity, location,
+                            objects.objectPath(identity.modelId(), identity.containerId())), indexed, List.of());
                 }
             }
+            Files.createDirectories(objects.temporaryRoot());
+            var directory = Files.createTempDirectory(objects.temporaryRoot(), "package-");
+            try {
+                final RawCompileResult compiled;
+                try {
+                    compiled = writer.write(directory);
+                } catch (LegacyModelImportException failure) {
+                    throw new ModelSourceException("V3 compatibility conversion failed with status " + failure.statusCode(), failure);
+                } catch (FileSystemException failure) {
+                    throw failure;
+                } catch (IOException failure) {
+                    throw new ModelSourceException("Invalid " + kind + " package", failure);
+                }
+                var object = objects.commit(compiled, location);
+                var entry = new ConvertedSourceIndex(object, rawRelativePath, indexes.fullModVersion());
+                return new Resolution(new CatalogIndexEntry(object, location,
+                        objects.objectPath(object.modelId(), object.containerId())), Optional.of(entry), compiled.diagnostics());
+            } finally {
+                deleteTree(directory);
+            }
+        } catch (CatalogBuildException failure) {
+            throw failure;
+        } catch (IOException | SecurityException failure) {
+            throw new CatalogInfrastructureException("Failed to access " + kind + " storage", failure);
+        } catch (RuntimeException failure) {
+            throw new ModelSourceException("Failed to import " + kind, failure);
         }
+    }
+
+    private static String rawRelativePath(SourceObservation observation) {
+        var namespace = observation.key().root().rootKind().namespace();
+        if (observation.key().sourceKind() == ModelSourceKind.SPM_SOURCE) {
+            return namespace + "/.spm-source-v4/" + observation.key().relativePath().value();
+        }
+        if (observation.key().sourceKind() == ModelSourceKind.GENERIC_RAW_FILE
+                || observation.key().sourceKind() == ModelSourceKind.GENERIC_UNITY_PACKAGE
+                || observation.key().sourceKind() == ModelSourceKind.GENERIC_WORKSPACE_ARCHIVE) {
+            return namespace + "/" + GENERIC_CACHE_PROFILE
+                    + observation.key().relativePath().value();
+        }
+        if (observation.key().sourceKind() == ModelSourceKind.CPM_RAW_DIRECTORY
+                || observation.key().sourceKind() == ModelSourceKind.CPM_RAW_ARCHIVE) {
+            // v13: one shared CPM geometry for body and first-person arms.
+            return namespace + "/.cpm-v14/" + observation.key().relativePath().value();
+        }
+        return namespace + "/" + observation.key().relativePath().value();
     }
 }

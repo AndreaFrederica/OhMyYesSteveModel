@@ -9,6 +9,7 @@ import com.elfmcys.ysm.geckolib3.core.molang.value.IValue;
 import com.elfmcys.ysm.geckolib3.geo.render.built.GeoModel;
 import com.elfmcys.ysm.model.catalog.content.ModelContent;
 import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import com.elfmcys.ysm.model.domain.ModelRepresentation;
 import com.elfmcys.ysm.model.resource.client.AcquireResult;
 import com.elfmcys.ysm.model.resource.client.AnimationStore;
@@ -334,7 +335,7 @@ class EntityModelBindingTest {
                 new AnimationStore(), new ConditionManager(), new FPArmConditionManager(),
                 new Object2ReferenceOpenHashMap<>(), textureName, assets);
         var info = (ModelInfoView) UnsafeUtil.getUnsafe().allocateInstance(ModelInfoView.class);
-        return new ModelRenderTarget(modelId, "player", resources, assets, info);
+        return new ModelRenderTarget(new ModelFileIdentity(modelId, modelId), "player", resources, assets, info);
     }
 
     private static Hash256 hash(int marker) {

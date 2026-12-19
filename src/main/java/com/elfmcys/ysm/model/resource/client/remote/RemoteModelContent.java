@@ -3,17 +3,15 @@ package com.elfmcys.ysm.model.resource.client.remote;
 import com.elfmcys.ysm.buffer.BufferType;
 import com.elfmcys.ysm.buffer.UniBuffer;
 import com.elfmcys.ysm.format.container.AssetContainerView;
-import com.elfmcys.ysm.format.container.ChunkDecoding;
 import com.elfmcys.ysm.format.schema.file.ChunkDataSource;
 import com.elfmcys.ysm.format.schema.model.ModelFileConstant;
 import com.elfmcys.ysm.format.schema.model.views.SoundStreamView;
 import com.elfmcys.ysm.model.catalog.content.ModelContent;
 import com.elfmcys.ysm.model.domain.ModelRepresentation;
+import cc.sirrus.ysmlib.v2.CanonicalAssetIdentity;
 import java.io.IOException;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
@@ -37,9 +35,30 @@ public final class RemoteModelContent implements ModelContent {
         this.store = Objects.requireNonNull(store, "store");
     }
 
+    /** The client catalog needs the parsed view and chunk source, not a native server-send buffer.
+     * The caller still owns the original representation. */
+    public RemoteModelContent withoutMetadataPrefix() {
+        return new RemoteModelContent(representation.withoutMetadataPrefix(), chunks, cachedChunks, store);
+    }
+
     @Override
     public ModelRepresentation representation() {
         return representation;
+    }
+
+    /** Canonical V2 identity for this immutable metadata representation. The
+     * publication revision is supplied by the owning session. The container
+     * identity is the authoritative BLAKE3-256 fingerprint. */
+    public CanonicalAssetIdentity canonicalIdentity(long revision) {
+        var view=representation.view();
+        return new CanonicalAssetIdentity(
+                representation.modelId().toString(),
+                representation.containerId().toString(),
+                representation.modelId().toString(),
+                revision,
+                view.schema().name(),
+                view.getMetadata().originVersion(),
+                "blake3:" + representation.containerId());
     }
 
     @Override
@@ -51,21 +70,28 @@ public final class RemoteModelContent implements ModelContent {
             BooleanSupplier cancelled, String targetId, String textureName,
             RemoteChunkFetcher fetcher, Executor workers,
             Function<ModelContent, T> load) {
+        return loadRenderTarget(cancelled, targetId, textureName, fetcher, workers, load, ignored -> {});
+    }
+
+    public <T> CompletableFuture<T> loadRenderTarget(
+            BooleanSupplier cancelled, String targetId, String textureName,
+            RemoteChunkFetcher fetcher, Executor workers,
+            Function<ModelContent, T> load, java.util.function.Consumer<T> discard) {
         return store.loadRenderTarget(
-                this, targetId, textureName, cancelled, fetcher, workers, load);
+                this, targetId, textureName, cancelled, fetcher, workers, load, discard);
     }
 
     public <T> CompletableFuture<T> loadSound(
             BooleanSupplier cancelled, SoundStreamView sound,
             RemoteChunkFetcher fetcher, Executor workers,
-            Function<ModelContent, T> load) {
+            Function<ModelContent, T> load, java.util.function.Consumer<T> discard) {
         Objects.requireNonNull(sound, "sound");
         return store.loadChunks(this, cancelled, fetcher, workers,
-                List.of(sound.chunkInfo()), load);
+                List.of(sound.chunkInfo()), load, discard);
     }
 
     public void publish(AssetContainerView.ChunkInfo chunk, UniBuffer bytes) throws IOException {
-        store.publishChunk(representation.modelId(), chunk, bytes);
+        store.publishChunk(canonicalIdentity(0), chunk, bytes);
     }
 
     /** Opens this exact representation only when every lazy chunk is cached and verified. */
@@ -100,66 +126,8 @@ public final class RemoteModelContent implements ModelContent {
         }
     }
 
-    RemoteModelContent withReceived(Map<String, ? extends UniBuffer> received) {
-        return new RemoteModelContent(representation,
-                new ReceivedChunkDataSource(chunks, received), cachedChunks, store);
-    }
-
-    void closeReceived() {
-        if (chunks instanceof ReceivedChunkDataSource received) {
-            received.close();
-        }
-    }
-
-    private static final class ReceivedChunkDataSource
-            implements ChunkDataSource, AutoCloseable {
-        private final ChunkDataSource fallback;
-        private final Map<String, UniBuffer> received;
-
-        private ReceivedChunkDataSource(ChunkDataSource fallback,
-                                        Map<String, ? extends UniBuffer> received) {
-            this.fallback = Objects.requireNonNull(fallback, "fallback");
-            var copies = new LinkedHashMap<String, UniBuffer>();
-            try {
-                received.forEach((type, bytes) -> copies.put(type, bytes.acquire()));
-                this.received = Map.copyOf(copies);
-            } catch (RuntimeException | Error failure) {
-                copies.values().forEach(UniBuffer::close);
-                throw failure;
-            }
-        }
-
-        @Override
-        public UniBuffer readPayload(
-                AssetContainerView.ChunkInfo chunk, BufferType bufferType) throws IOException {
-            if (!ChunkDecoding.isZstd(chunk)) {
-                return readStoredVerified(chunk, bufferType);
-            }
-            try (var stored = readStoredVerified(chunk, BufferType.NATIVE)) {
-                return ChunkDecoding.decodeZstd(stored, chunk, bufferType);
-            }
-        }
-
-        @Override
-        public UniBuffer readStoredVerified(
-                AssetContainerView.ChunkInfo chunk, BufferType bufferType) throws IOException {
-            var bytes = received.get(chunk.type());
-            if (bytes == null) {
-                return fallback.readStoredVerified(chunk, bufferType);
-            }
-            var array = bytes.copy();
-            try (array) {
-                ChunkDecoding.validateStored(array, chunk);
-                return bufferType == BufferType.NATIVE
-                        ? array.acquireNative()
-                        : array.acquireArray();
-            }
-        }
-
-        @Override
-        public void close() {
-            received.values().forEach(UniBuffer::close);
-        }
+    RemoteModelContent withChunks(ChunkDataSource source) {
+        return new RemoteModelContent(representation, source, cachedChunks, store);
     }
 
     private record CachedModelContent(ModelRepresentation representation,

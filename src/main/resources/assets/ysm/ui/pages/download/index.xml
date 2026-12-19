@@ -1,0 +1,5 @@
+<mui:container xmlns:mui="urn:mui" xmlns:ysm="urn:ysm" id="download">
+    <mui:container id="card" class="surface"/>
+    <ysm:tool action="back"/>
+    <mui:text id="status" class="title"/>
+</mui:container>

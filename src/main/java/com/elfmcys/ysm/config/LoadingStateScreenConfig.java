@@ -1,27 +1,19 @@
 package com.elfmcys.ysm.config;
 
-import com.elfmcys.ysm.config.util.ConfigBuilder;
 
 public class LoadingStateScreenConfig {
     public static boolean DISABLE_LOADING_STATE_SCREEN = false;
     public static Position LOADING_STATE_POSITION = Position.TOP_CENTER;
 
-    static void build(ConfigBuilder builder) {
-        builder.pushCategory("loading_state_screen");
+    static void build(SettingsStore settings) {
 
-        DISABLE_LOADING_STATE_SCREEN = builder.get(
-                "DisableLoadingStateScreen",
-                DISABLE_LOADING_STATE_SCREEN,
-                "Whether to disable loading state screen"
-        );
 
-        LOADING_STATE_POSITION = builder.get(
-                "LoadingStatePosition",
-                LOADING_STATE_POSITION,
-                "Loading state screen position"
-        );
+        DISABLE_LOADING_STATE_SCREEN = settings.flag("loading_state_screen.disable_loading_state_screen", DISABLE_LOADING_STATE_SCREEN,
+                "Whether to disable loading state screen");
 
-        builder.popCategory();
+        LOADING_STATE_POSITION = settings.choice("loading_state_screen.loading_state_position", LOADING_STATE_POSITION,
+                "Loading state screen position");
+
     }
 
     public enum Position {

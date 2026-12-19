@@ -29,9 +29,9 @@ final class LocalPlayerStateReporter {
         }
     }
 
-    synchronized void acceptAuthoritativeFull(Hash256 modelHash, Integer roamingKey) {
+    synchronized void acceptAuthoritativeFull(Hash256 modelHash, String textureId, Integer roamingKey) {
         if (bindCurrentSession()) {
-            planner.acceptAuthority(modelHash, roamingKey);
+            planner.acceptAuthority(modelHash, textureId, roamingKey);
         }
     }
 
@@ -44,6 +44,7 @@ final class LocalPlayerStateReporter {
                     try {
                         NetworkHandler.sendToServer(report);
                     } catch (RuntimeException ignored) {
+                        planner.reportFailed();
                     }
                 });
     }

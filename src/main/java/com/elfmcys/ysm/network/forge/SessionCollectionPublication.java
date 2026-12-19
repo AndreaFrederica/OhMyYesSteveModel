@@ -36,10 +36,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.NavigableMap;
+import cc.sirrus.ysmlib.v2.sync.PublicationStream;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
 
 /** Typed model-session collection producer, validator, assembler, and publication candidate. */
 final class SessionCollectionPublication {
@@ -60,11 +59,14 @@ final class SessionCollectionPublication {
         requireTransferId(transferId);
         animations = Map.copyOf(animations);
         var parts = new ArrayList<FullPart>();
-        authority.catalog().byModelId().entrySet().stream().sorted(Map.Entry.comparingByKey())
+        var publishedRecords = authority.catalog().byModelId().entrySet().stream()
+                .filter(value -> !ServerModelSession.isIntrinsicDefault(value.getValue()))
+                .sorted(Map.Entry.comparingByKey()).toList();
+        publishedRecords.stream()
                 .forEach(value -> parts.add(FullPart.catalog(
                         CatalogCollectionOperation.newBuilder()
                                 .setOpType(full()).addEntries(publication(value.getValue())).build())));
-        if (authority.catalog().byModelId().isEmpty()) {
+        if (publishedRecords.isEmpty()) {
             parts.add(FullPart.catalog(CatalogCollectionOperation.newBuilder()
                     .setOpType(full()).build()));
         }
@@ -117,12 +119,16 @@ final class SessionCollectionPublication {
         var current = transition.current();
         var parts = new ArrayList<DeltaPart>();
 
-        previous.catalog().byModelId().keySet().stream()
+        previous.catalog().byModelId().entrySet().stream()
+                .filter(entry -> !ServerModelSession.isIntrinsicDefault(entry.getValue()))
+                .map(Map.Entry::getKey)
                 .filter(modelId -> !current.catalog().byModelId().containsKey(modelId))
                 .sorted().forEach(modelId -> parts.add(DeltaPart.catalog(
                         CatalogCollectionOperation.newBuilder()
                                 .setOpType(remove()).addModelIds(ProtoBytes.wrap(modelId)).build())));
-        current.catalog().byModelId().entrySet().stream().sorted(Map.Entry.comparingByKey())
+        current.catalog().byModelId().entrySet().stream()
+                .filter(value -> !ServerModelSession.isIntrinsicDefault(value.getValue()))
+                .sorted(Map.Entry.comparingByKey())
                 .filter(value -> {
                     var before = previous.catalog().byModelId().get(value.getKey());
                     return before == null || !entry(before).equals(entry(value.getValue()));
@@ -161,17 +167,7 @@ final class SessionCollectionPublication {
         var previous = transition.previous();
         var current = transition.current();
         if (!previous.grants().equals(current.grants())
-                || previous.catalog().byModelId().size()
-                != current.catalog().byModelId().size()) {
-            return true;
-        }
-        for (var entry : current.catalog().byModelId().entrySet()) {
-            var before = previous.catalog().byModelId().get(entry.getKey());
-            if (before == null || !SessionCollectionPublication.entry(before)
-                    .equals(SessionCollectionPublication.entry(entry.getValue()))) {
-                return true;
-            }
-        }
+                || !ServerModelSession.samePublishedEntries(previous, current)) return true;
         var beforePacks = packsByHierarchy(previous.catalog().packs());
         var currentPacks = packsByHierarchy(current.catalog().packs());
         if (!beforePacks.keySet().equals(currentPacks.keySet())) {
@@ -250,9 +246,7 @@ final class SessionCollectionPublication {
 
     static final class Receiver {
         private final Map<String, Hash256> expectedAnimations;
-        private final Limits limits;
-        private long highWater;
-        private Transfer active;
+        private final PublicationStream<RemotePublicationSnapshot, Operation> stream;
 
         Receiver(Map<String, Hash256> expectedAnimations) {
             this(expectedAnimations, PROTOCOL_LIMITS);
@@ -260,7 +254,8 @@ final class SessionCollectionPublication {
 
         Receiver(Map<String, Hash256> expectedAnimations, Limits limits) {
             this.expectedAnimations = Map.copyOf(expectedAnimations);
-            this.limits = Objects.requireNonNull(limits, "limits");
+            stream = new PublicationStream<>(limits.fragments(), limits.decodedBytes(),
+                    limits.catalogRecords(), limits.grantRecords(), limits.packRecords(), limits.animationRecords());
         }
 
         Result acceptFull(SessionFullFragment message,
@@ -270,7 +265,7 @@ final class SessionCollectionPublication {
                         message.finalFragment(), message.getSerializedSize(),
                         parseFull(message), previous);
             } catch (IOException | RuntimeException invalid) {
-                active = null;
+                stream.clear();
                 return Result.intrinsicInvalid(invalid);
             }
         }
@@ -282,7 +277,7 @@ final class SessionCollectionPublication {
                         message.finalFragment(), message.getSerializedSize(),
                         parseDelta(message), previous);
             } catch (IOException | RuntimeException invalid) {
-                active = null;
+                stream.clear();
                 return Result.intrinsicInvalid(invalid);
             }
         }
@@ -291,41 +286,18 @@ final class SessionCollectionPublication {
                               boolean finalFragment, int decodedBytes,
                               Operation operation, RemotePublicationSnapshot previous)
                 throws IOException {
-            requireTransferId(transferId);
-            if (sequence < 0 || sequence >= limits.fragments()) {
-                throw new IOException("Publication sequence cannot have bounded coverage");
-            }
-            if (active == null) {
-                if (highWater == 0) {
-                    if (!fullTransfer || transferId != 1) {
-                        throw new IOException("First publication must be full transfer 1");
-                    }
-                } else if (Long.compareUnsigned(transferId, highWater) <= 0) {
-                    throw new IOException("Publication ID is not strictly increasing");
-                }
-                if (!fullTransfer && previous == null) {
-                    throw new IOException("Delta publication has no retained baseline");
-                }
-                active = new Transfer(transferId, fullTransfer, limits);
-                highWater = transferId;
-            } else if (active.transferId != transferId
-                    || active.fullTransfer != fullTransfer) {
-                throw new IOException("Publication transfer overlaps another owner");
-            }
-            var completed = active.accept(sequence, finalFragment, decodedBytes, operation);
-            if (!completed) {
-                return Result.pending();
-            }
-            var transfer = active;
-            active = null;
-            return fullTransfer
-                    ? assembleFull(transfer.orderedOperations(), expectedAnimations)
-                    : assembleDelta(previous, transfer.orderedOperations(), expectedAnimations);
+            var batch = stream.accept(fullTransfer, transferId, sequence, finalFragment, decodedBytes,
+                    operation.collection().ordinal(), Math.max(1, operation.keys().size()), operation, previous);
+            if (batch.isEmpty()) return Result.pending();
+            var completed = batch.get();
+            if (fullTransfer) return assembleFull(completed.operations(), expectedAnimations);
+            var result = assembleDelta(completed.baseline(), completed.operations(), expectedAnimations);
+            if (completed.drifted() && result.status() != Status.INTRINSIC_INVALID)
+                return Result.baselineDrift(new IOException("Authority changed during delta assembly"));
+            return result;
         }
 
-        void clear() {
-            active = null;
-        }
+        void clear() { stream.clear(); }
     }
 
     private static Result assembleFull(List<Operation> operations,
@@ -871,79 +843,6 @@ final class SessionCollectionPublication {
         }
     }
 
-    private static final class Transfer {
-        private final long transferId;
-        private final boolean fullTransfer;
-        private final Limits limits;
-        private final NavigableMap<Integer, Fragment> fragments = new TreeMap<>();
-        private final int[] recordCounts = new int[CollectionKind.values().length];
-        private Integer finalSequence;
-        private long decodedBytes;
-
-        private Transfer(long transferId, boolean fullTransfer, Limits limits) {
-            this.transferId = transferId;
-            this.fullTransfer = fullTransfer;
-            this.limits = limits;
-        }
-
-        private boolean accept(int sequence, boolean finalFragment, int fragmentBytes,
-                               Operation operation) throws IOException {
-            var incoming = new Fragment(finalFragment, operation);
-            var previous = fragments.get(sequence);
-            if (previous != null) {
-                if (!previous.equals(incoming)) {
-                    throw new IOException("Conflicting publication sequence duplicate");
-                }
-                return complete();
-            }
-            if (finalSequence != null && sequence > finalSequence) {
-                throw new IOException("Publication sequence is above its final sequence");
-            }
-            if (finalFragment) {
-                if (finalSequence != null && finalSequence != sequence
-                        || !fragments.isEmpty() && fragments.lastKey() > sequence) {
-                    throw new IOException("Publication has conflicting final coverage");
-                }
-                finalSequence = sequence;
-            }
-            var nextBytes = Math.addExact(decodedBytes, fragmentBytes);
-            if (nextBytes > limits.decodedBytes()) {
-                throw new IOException("Publication exceeds decoded byte limit");
-            }
-            var collection = operation.collection().ordinal();
-            var records = Math.max(1, operation.keys().size());
-            var nextRecords = Math.addExact(recordCounts[collection], records);
-            if (nextRecords > limitFor(operation.collection(), limits)) {
-                throw new IOException("Publication collection exceeds record limit");
-            }
-            if (fragments.size() >= limits.fragments()) {
-                throw new IOException("Publication exceeds fragment limit");
-            }
-            decodedBytes = nextBytes;
-            recordCounts[collection] = nextRecords;
-            fragments.put(sequence, incoming);
-            return complete();
-        }
-
-        private boolean complete() {
-            return finalSequence != null && fragments.size() == (long) finalSequence + 1
-                    && fragments.firstKey() == 0 && fragments.lastKey().equals(finalSequence);
-        }
-
-        private List<Operation> orderedOperations() {
-            return fragments.values().stream().map(Fragment::operation).toList();
-        }
-    }
-
-    private static int limitFor(CollectionKind collection, Limits limits) {
-        return switch (collection) {
-            case CATALOG -> limits.catalogRecords();
-            case GRANTS -> limits.grantRecords();
-            case PACKS -> limits.packRecords();
-            case ANIMATIONS -> limits.animationRecords();
-        };
-    }
-
     private static final class Candidate {
         private final LinkedHashMap<Hash256, PublicationEntry> entries;
         private final LinkedHashSet<Hash256> grants;
@@ -1010,9 +909,6 @@ final class SessionCollectionPublication {
                              List<PublicationEntry> catalogEntries,
                              List<PackValue> packEntries,
                              List<AnimationValue> animationEntries) {
-    }
-
-    private record Fragment(boolean finalFragment, Operation operation) {
     }
 
     private record Group(CollectionKind collection, Change change) {

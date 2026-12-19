@@ -16,6 +16,14 @@ message RenderTarget {
   map<string, PBRTextureSet> textures = 5;
   info.ModelSettings settings = 6;
   info.ModelStats stats = 7;
+  // Source schema only. The preferred variant is always first.
+  string source_entry = 8;
+  repeated SourceVariantActions variants = 9;
+}
+
+message SourceVariantActions {
+  string variant_key = 1;
+  repeated string clips = 2;
 }
 
 enum RenderTargetKind {

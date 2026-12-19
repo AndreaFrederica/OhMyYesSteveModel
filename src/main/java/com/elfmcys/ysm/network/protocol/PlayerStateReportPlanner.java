@@ -39,6 +39,7 @@ public final class PlayerStateReportPlanner {
     private PlayerStateReportPolicy policy;
     private boolean authorityKnown;
     private Hash256 authoritativeModelHash;
+    private String authoritativeTexture = "";
     private Integer authoritativeRoamingKey;
     private boolean needsFull;
     private long lastOpportunityNanos;
@@ -52,6 +53,7 @@ public final class PlayerStateReportPlanner {
         this.policy = Objects.requireNonNull(policy, "policy");
         authorityKnown = false;
         authoritativeModelHash = null;
+        authoritativeTexture = "";
         authoritativeRoamingKey = null;
         needsFull = false;
         animationId = "";
@@ -62,6 +64,7 @@ public final class PlayerStateReportPlanner {
         policy = null;
         authorityKnown = false;
         authoritativeModelHash = null;
+        authoritativeTexture = "";
         authoritativeRoamingKey = null;
         needsFull = false;
         animationId = "";
@@ -76,6 +79,11 @@ public final class PlayerStateReportPlanner {
         }
     }
 
+    /** A failed send did not establish a baseline. Preserve the desired animation and rate limit. */
+    public void reportFailed() {
+        if (authorityKnown) needsFull = true;
+    }
+
     public void setAnimation(String animationId) {
         this.animationId = animationId == null || animationId.isBlank()
                 || animationId.getBytes(StandardCharsets.UTF_8).length
@@ -87,18 +95,21 @@ public final class PlayerStateReportPlanner {
      * that scope to empty; it therefore still binds the report authority, and until the applied
      * model names the namespace the planner only withholds that one section.
      */
-    public boolean acceptAuthority(Hash256 modelHash, Integer roamingKey) {
+    public boolean acceptAuthority(Hash256 modelHash, String textureId, Integer roamingKey) {
         if (policy == null) {
             return false;
         }
+        textureId = Objects.requireNonNullElse(textureId, "");
         var changed = authorityKnown
                 && (!Objects.equals(authoritativeModelHash, modelHash)
+                || !authoritativeTexture.equals(textureId)
                 || policy.requestedSections().contains(PlayerStateSection.ROAMING)
                 && !Objects.equals(authoritativeRoamingKey, roamingKey));
         if (changed) {
             animationId = "";
         }
         authoritativeModelHash = modelHash;
+        authoritativeTexture = textureId;
         authoritativeRoamingKey = roamingKey;
         if (!authorityKnown || changed) {
             authorityKnown = true;

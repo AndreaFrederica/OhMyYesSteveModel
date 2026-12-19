@@ -224,6 +224,10 @@ public abstract class CustomHumanoidEntity<T extends EntityLivingBase> extends C
 
     @SuppressWarnings("unchecked")
     private void updateTexture(boolean replaceModel) {
+        if (usesSceneRenderer()) {
+            modelVariant = null;
+            return;
+        }
         if (getModelRenderTarget() == null) {
             return;
         }
@@ -249,15 +253,16 @@ public abstract class CustomHumanoidEntity<T extends EntityLivingBase> extends C
     @Nullable
     @Override
     public Animation getAnimation(String name) {
-        return getModelRenderTarget().playerResources().animations().get(name);
+        return usesSceneRenderer() ? null : getModelRenderTarget().playerResources().animations().get(name);
     }
 
     @Override
     public @Nullable AnimationControllerData getAnimationControllerData(String name) {
-        return getModelRenderTarget().playerResources().animationControllers().get(name);
+        return usesSceneRenderer() ? null : getModelRenderTarget().playerResources().animationControllers().get(name);
     }
 
     public String getTextureName() {
+        if (usesSceneRenderer()) return getModelRenderTarget().playerVariant();
         return isModelPresent() ? textureName : getModelRenderTarget().playerResources().defaultTextureName();
     }
 

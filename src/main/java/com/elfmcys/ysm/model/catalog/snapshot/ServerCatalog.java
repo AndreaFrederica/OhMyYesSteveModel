@@ -65,6 +65,7 @@ public final class ServerCatalog {
         return catalog.byLocation().entrySet().stream()
                 .filter(entry -> entry.getKey().rootKind() == CatalogRootKind.BUILTIN
                         && entry.getKey().path().value().equals("default"))
+                .sorted(Map.Entry.comparingByKey())
                 .findFirst().flatMap(entry -> find(entry.getValue()));
     }
 

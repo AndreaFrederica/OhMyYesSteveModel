@@ -1,15 +1,12 @@
 package com.elfmcys.ysm.client.gui.button;
 
-import com.elfmcys.ysm.YesSteveModel;
 import com.elfmcys.ysm.capability.PlayerAnimatableCapabilityProvider;
 import com.elfmcys.ysm.capability.StarModelsCapabilityProvider;
 import com.elfmcys.ysm.network.forge.ClientProtocolGateway;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
-import net.minecraft.util.ResourceLocation;
 
 public class StarButton extends FlatColorButton {
-    private final static ResourceLocation ICON = new ResourceLocation(YesSteveModel.MOD_ID, "texture/icon.png");
 
     public StarButton(int x, int y) {
         super(x, y, 20, 20, "", (b) -> {
@@ -28,13 +25,9 @@ public class StarButton extends FlatColorButton {
             var starModelsCap = player.getCapability(StarModelsCapabilityProvider.STAR_MODELS_CAP, null);
             if (starModelsCap != null) {
                 var modelHash = modelInfoCap.getModelHash();
-                if (modelHash != null && starModelsCap.containModel(modelHash)) {
-                    mc.getTextureManager().bindTexture(ICON);
-                    drawScaledCustomSizeModalRect(this.x + startX, this.y + startY, 16, 0, 16, 16, 16, 16, 256, 256);
-                } else {
-                    mc.getTextureManager().bindTexture(ICON);
-                    drawScaledCustomSizeModalRect(this.x + startX, this.y + startY, 0, 0, 16, 16, 16, 16, 256, 256);
-                }
+                boolean starred = modelHash != null && starModelsCap.containModel(modelHash);
+                (starred ? UiIcon.STARRED : UiIcon.STAR).draw(mc, x + startX, y + startY, 16,
+                        starred || isMouseOver() ? 0xFFD166 : 0xFFFFFF);
             }
         }
     }

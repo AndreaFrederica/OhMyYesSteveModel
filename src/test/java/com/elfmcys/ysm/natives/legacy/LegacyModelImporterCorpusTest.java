@@ -1,6 +1,7 @@
 package com.elfmcys.ysm.natives.legacy;
 
 import com.elfmcys.ysm.format.legacy.LegacyYsmHeader;
+import com.elfmcys.ysm.format.schema.model.ModelSchema;
 import com.elfmcys.ysm.format.parser.DefaultAnimationFilter;
 import com.elfmcys.ysm.format.parser.RawCompileResult;
 import com.elfmcys.ysm.model.catalog.RawModelImporter;
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LegacyModelImporterCorpusTest {
@@ -43,6 +45,18 @@ class LegacyModelImporterCorpusTest {
                     + "omitted_sounds\tsound_keyframes\tplayer_targets\t"
                     + "projectile_targets\tvehicle_targets\t"
                     + "textureless_projectiles\ttextureless_vehicles";
+
+    @Test
+    void damagedEnvelopeDoesNotUseCompatibilityPolicy(@TempDir Path temporary) throws Exception {
+        var source = temporary.resolve("broken.ysm");
+        Files.write(source, new byte[]{(byte) 0xef, (byte) 0xbb, (byte) 0xbf, 'Y', 'S', 'G', 'P', 0});
+        var compatibility = new LegacyModelImporter(input -> {
+            throw new AssertionError("Malformed input must not be retried under the local compatibility policy");
+        });
+        var importer = new com.elfmcys.ysm.model.catalog.SpmModelImporter(source);
+        assertThrows(java.io.IOException.class, () -> importer.convertHistorical(temporary, compatibility));
+        assertTrue(Files.notExists(temporary.resolve("source.mxc")));
+    }
 
     @Test
     void stagesReopensAndPublishesConfiguredCorpus(@TempDir Path temporary)
@@ -83,7 +97,9 @@ class LegacyModelImporterCorpusTest {
         }
         var converted = 0;
         var routedRaw = 0;
-        Path routingSample = null;
+        var routedV3 = 0;
+        var directV3 = 0;
+        var indexes = new ArrayList<com.elfmcys.ysm.model.storage.ConvertedSourceIndex>();
         for (var source : sources) {
             var nativeRow = nativeManifest == null
                     ? null
@@ -111,10 +127,20 @@ class LegacyModelImporterCorpusTest {
                 continue;
             }
             assertEquals(LegacyYsmHeader.Version.V3_ENCRYPTED, version);
-            if (routingSample == null) {
-                routingSample = source;
-            }
             var ordinal = ++converted;
+            var observation = observation(root, source, "v3-" + ordinal);
+            var routed = resolver.resolveMaterialized(observation);
+            indexes.add(routed.convertedIndexEntry().orElseThrow());
+            try (var representation = routed.content().representation()) {
+                var view = representation.view();
+                if (view.schema() == ModelSchema.SPM_SOURCE) {
+                    try (var restored = view.getPlayer().openModel(() -> false, routed.content().chunks(), routed.entry().modelId())) {
+                        assertEquals(restored.playerSelections(), view.getPlayer().variantKeys());
+                        directV3++;
+                    }
+                } else assertEquals(ModelSchema.MC, view.schema());
+                routedV3++;
+            }
             final RawCompileResult compiled;
             try {
                 compiled = importer.stage(source, staging);
@@ -133,11 +159,15 @@ class LegacyModelImporterCorpusTest {
             Files.deleteIfExists(compiled.stagedContainer());
         }
 
-        var sample = routingSample;
-        assertTrue(sample != null);
-        var routed = resolver.resolve(observation(root, sample, "routing-sample"));
-        assertTrue(routed.convertedIndexEntry().isPresent());
-        assertTrue(routed.diagnostics().isEmpty());
+        assertEquals(converted, routedV3);
+        assertTrue(directV3 > 0, "The compatibility projection must not silently handle every V3 model");
+        resolver.replaceIndex(java.util.Set.of(CatalogRootKind.CUSTOM.namespace()), indexes);
+        int warm = 0;
+        for (var source : sources) {
+            if (LegacyYsmHeader.probe(source) != LegacyYsmHeader.Version.V3_ENCRYPTED) continue;
+            var routed = resolver.resolve(observation(root, source, "v3-" + (++warm)));
+            assertEquals(indexes.get(warm - 1), routed.convertedIndexEntry().orElseThrow());
+        }
 
         assertEquals(197, sources.size());
         assertEquals(12, routedRaw);
@@ -161,7 +191,7 @@ class LegacyModelImporterCorpusTest {
         var stamp = new SourceStamp.File(Files.size(source),
                 Files.getLastModifiedTime(source).toMillis(), "");
         var sourceKind = switch (LegacyYsmHeader.probe(source)) {
-            case V1_RAW, V2_RAW -> ModelSourceKind.CURRENT_RAW_ARCHIVE;
+            case V1_RAW, V2_RAW -> ModelSourceKind.SPM_SOURCE;
             case V3_ENCRYPTED -> ModelSourceKind.LEGACY_ARCHIVE;
             case UNSUPPORTED -> ModelSourceKind.UNSUPPORTED_YSM;
         };

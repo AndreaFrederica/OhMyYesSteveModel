@@ -27,7 +27,7 @@ Classpath 的 full 与 exact-100 各执行两次受控回放并核对输入身�
 
 Classpath 与 final 入口通过 `modelManagementMockTaskRoot` 消费冻结任务包。证据绑定输入、Java/native 身份、配置及产物 hash；失败、不可审查与通过必须分别保留，不能只看进程返回或某个旧报告。
 
-Full/exact-100 在启动业务场景前由 `NativeCandidateIdentity` 核验 native manifest、provenance hash 和配置的运行库 SHA-256。版本或二进制与冻结候选不符时拒绝继续，不自动更新候选来消除失配。Forge host 单独记录实际运行库身份；final 只按既定身份和适用声明采纳任务包内的 host 证据。
+Full/exact-100 在启动业务场景前核验 V2 runtime manifest、`ysmlib_*` accelerator provenance hash 和配置的运行库 SHA-256。版本或二进制与冻结候选不符时拒绝继续，不自动更新候选来消除失配；官方 YSM native 名称和 loader 不属于候选集合。Forge host 单独记录实际 V2 运行库身份；final 只按既定身份和适用声明采纳任务包内的 host 证据。
 
 Final 的任务依赖包含回归测试、domain、classpath smoke/full/exact-100 和 packaging，不包含 Forge 重跑。它还核验冻结的实现与文档基线条件，因此源码或文档演进后不能只传入旧任务包就推定可复用全部结论。具体运行记录与历史采纳说明属于证据包，不在本页固化为长期架构事实。
 

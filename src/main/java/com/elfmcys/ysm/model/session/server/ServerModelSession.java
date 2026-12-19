@@ -1,10 +1,16 @@
 package com.elfmcys.ysm.model.session.server;
 
+import cc.sirrus.ysmlib.v2.sync.AuthoritySession;
+import cc.sirrus.ysmlib.v2.sync.RevisionToken;
 import com.elfmcys.ysm.model.catalog.content.AssetRef;
 import com.elfmcys.ysm.model.catalog.snapshot.CatalogAccess;
 import com.elfmcys.ysm.model.catalog.snapshot.CatalogRecord;
 import com.elfmcys.ysm.model.catalog.snapshot.CatalogSnapshot;
+import com.elfmcys.ysm.model.catalog.snapshot.ServerCatalog;
 import com.elfmcys.ysm.model.catalog.source.CatalogRootKind;
+import com.elfmcys.ysm.capability.ModelInfoCapability;
+import com.elfmcys.ysm.model.domain.SceneActionId;
+import com.elfmcys.ysm.format.schema.model.ModelSchema;
 import com.elfmcys.ysm.model.domain.Hash256;
 import com.elfmcys.ysm.model.domain.ModelPackDescriptor;
 import com.elfmcys.ysm.model.session.server.state.Selection;
@@ -25,11 +31,7 @@ public final class ServerModelSession {
     private final boolean syncRoaming;
     private final PlayerStateReportPolicy playerStateReportPolicy;
     private AuthoritySnapshot authority;
-    private NegotiationState state = NegotiationState.PENDING;
-    private long nextPublicationId;
-    private boolean publicationIdExhausted;
-    private boolean publicationCommitted;
-    private boolean playerStateFullAccepted;
+    private final AuthoritySession<ReportAuthority> session;
 
     public ServerModelSession(Supplier<CatalogSnapshot> offeredCatalog, boolean syncRoaming) {
         this(offeredCatalog, syncRoaming, 1);
@@ -40,38 +42,25 @@ public final class ServerModelSession {
         this.offeredCatalog = Objects.requireNonNull(offeredCatalog, "offeredCatalog");
         this.syncRoaming = syncRoaming;
         playerStateReportPolicy = PlayerStateReportPolicy.gameServer(syncRoaming);
-        if (firstPublicationId == 0) {
-            throw new IllegalArgumentException("Publication ID must be unsigned-positive");
-        }
-        nextPublicationId = firstPublicationId;
+        session = new AuthoritySession<>(firstPublicationId);
     }
 
     public synchronized boolean activate() {
-        if (state != NegotiationState.PENDING) {
-            return false;
-        }
-        authority = buildAuthority(Objects.requireNonNull(
+        if (!pending()) return false;
+        var initial = buildAuthority(Objects.requireNonNull(
                 offeredCatalog.get(), "offered catalog"), Set.of(),
                 new Selection.IntrinsicDefault(), false);
-        state = NegotiationState.ACTIVE;
+        if (!session.activate(reportAuthority(initial))) return false;
+        authority = initial;
         return true;
     }
 
-    public synchronized boolean decline() {
-        if (state != NegotiationState.PENDING) {
-            return false;
-        }
-        state = NegotiationState.DECLINED;
-        return true;
-    }
-
-    public synchronized boolean pending() {
-        return state == NegotiationState.PENDING;
-    }
-
-    public synchronized boolean active() {
-        return state == NegotiationState.ACTIVE;
-    }
+    public synchronized boolean decline() { return session.decline(); }
+    public synchronized boolean pending() { return session.pending(); }
+    public synchronized boolean active() { return session.active(); }
+    public synchronized RevisionToken reportRevision() { return session.reportRevision(); }
+    public RevisionToken metadataRevision() { return session.metadataRevision(); }
+    public RevisionToken publicationRevision() { return session.publicationRevision(); }
 
     public boolean syncRoaming() {
         return syncRoaming;
@@ -86,29 +75,15 @@ public final class ServerModelSession {
         var full = report.mode()
                 == StateWriteMode.STATE_WRITE_MODE_FULL;
         return active() && playerStateReportPolicy.acceptsProjection(report)
-                && (full || playerStateFullAccepted);
+                && session.acceptsReport(full);
     }
 
     public synchronized void commitPlayerStateReport(boolean full) {
-        if (!active() || !full && !playerStateFullAccepted) {
-            throw new IllegalStateException("Player-state report has no FULL baseline");
-        }
-        if (full) {
-            playerStateFullAccepted = true;
-        }
+        session.commitReport(full);
     }
 
     public synchronized long allocatePublicationId() {
-        if (!active() || publicationIdExhausted) {
-            throw new IllegalStateException("Publication ID stream is unavailable");
-        }
-        var result = nextPublicationId;
-        if (result == -1L) {
-            publicationIdExhausted = true;
-        } else {
-            nextPublicationId = result + 1;
-        }
-        return result;
+        return session.allocatePublicationId();
     }
 
     public synchronized Set<Hash256> grants() {
@@ -126,10 +101,17 @@ public final class ServerModelSession {
         return authority;
     }
 
+    /** Server query projection over this connection's committed authority. */
+    public synchronized ServerCatalog serverCatalog() {
+        return new ServerCatalog(authority().catalog());
+    }
+
     public synchronized void setGrants(Set<Hash256> next) {
         Objects.requireNonNull(next, "next");
         var current = authority();
-        if (!current.catalog().byModelId().keySet().containsAll(next)) {
+        if (!current.catalog().byModelId().keySet().containsAll(next)
+                || next.stream().map(current.catalog().byModelId()::get)
+                        .anyMatch(ServerModelSession::isIntrinsicDefault)) {
             throw new IllegalArgumentException("Grant references a missing model");
         }
         var nextSelection = current.selection();
@@ -204,12 +186,19 @@ public final class ServerModelSession {
 
     public synchronized boolean canRequest(Hash256 modelId, AssetRef.Kind kind,
                                            boolean restrictedAuth) {
-        if (!active() || !publicationCommitted) {
+        if (!active() || !session.published()) {
             return false;
         }
         var current = authority();
         var record = current.catalog().byModelId().get(modelId);
         if (record == null) {
+            return false;
+        }
+        // The intrinsic default is resident on both sides and is deliberately
+        // outside the remote publication/resource protocol.  Rejecting it
+        // here prevents a client from turning the local fallback into a
+        // server transfer request.
+        if (isIntrinsicDefault(record)) {
             return false;
         }
         if (record.entry().access() == CatalogAccess.PUBLIC
@@ -220,6 +209,62 @@ public final class ServerModelSession {
                 || kind == AssetRef.Kind.CHUNK && ignoresGrantsFor(modelId, current);
     }
 
+    /**
+     * Validates the mutable capability against this player's committed
+     * authority, rather than the process-wide catalog.  A server can replace
+     * its global catalog while an older player session is still finishing a
+     * report; accepting the global lookup here would let that report cross
+     * the session publication boundary.
+     */
+    public synchronized boolean acceptsCurrentCapability(ModelInfoCapability capability) {
+        Objects.requireNonNull(capability, "capability");
+        if (!active() || authority == null) return false;
+        Hash256 modelId = capability.getModelId();
+        if (modelId == null) return authority.selection() instanceof Selection.IntrinsicDefault;
+        var record = authority.catalog().byModelId().get(modelId);
+        if (record == null || !hasTexture(record, capability.getSelectTexture())) return false;
+        if (authority.selection() instanceof Selection.Model selected
+                && (!selected.modelId().equals(modelId)
+                || !selected.textureId().equals(capability.getSelectTexture()))) return false;
+        return canSelect(modelId, authority.catalog(), authority.grants())
+                || ignoresGrantsFor(modelId, authority)
+                || record.location().rootKind() == CatalogRootKind.BUILTIN
+                && record.location().path().value().equals("default");
+    }
+
+    /** Checks animation identifiers against the same committed record used for
+     * selection. The process-wide catalog is deliberately not consulted. */
+    public synchronized boolean allowsAnimation(ModelInfoCapability capability,
+                                                String animationId) {
+        Objects.requireNonNull(capability, "capability");
+        if (animationId == null || animationId.isBlank()
+                || animationId.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 256
+                || !acceptsCurrentCapability(capability)) return false;
+        var modelId = capability.getModelId();
+        if (modelId == null) return false;
+        var record = authority.catalog().byModelId().get(modelId);
+        if (record == null) return false;
+        var view = record.binding().content().modelFile();
+        if (view == null) return false;
+        if (view.schema() == ModelSchema.SPM_SOURCE) {
+            return view.getPlayer().allowsClip(capability.getSelectTexture(), animationId);
+        }
+        var settings = view.getManifest().info().settings();
+        for (var animation : settings.extraAnimation()) {
+            if (animationId.equals(animation.key()) || view.schema() == ModelSchema.GENERAL_MESH
+                    && !animation.key().isEmpty()
+                    && animation.key().equals(SceneActionId.base(animationId))) return true;
+        }
+        for (var classification : settings.extraAnimationClassify()) {
+            for (var animation : classification.extraAnimation()) {
+                if (animationId.equals(animation.key()) || view.schema() == ModelSchema.GENERAL_MESH
+                        && !animation.key().isEmpty()
+                        && animation.key().equals(SceneActionId.base(animationId))) return true;
+            }
+        }
+        return false;
+    }
+
     /** Used while the initial authority is being assembled as well as after publication. */
     public synchronized boolean containsModel(Hash256 modelId) {
         return authorityCatalog().byModelId().containsKey(modelId);
@@ -227,19 +272,19 @@ public final class ServerModelSession {
 
     /** Asset lookup never falls back to the live global catalog. */
     public synchronized Optional<CatalogRecord> findModel(Hash256 modelId) {
-        return !publicationCommitted ? Optional.empty()
+        return !session.published() ? Optional.empty()
                 : Optional.ofNullable(authority().catalog().byModelId().get(modelId));
     }
 
     /** Metadata lookup is exact and private to committed server authority. */
     public synchronized Optional<CatalogRecord> findPublished(Hash256 containerId) {
-        return !publicationCommitted ? Optional.empty()
+        return !session.published() ? Optional.empty()
                 : Optional.ofNullable(authority().byContainer().get(containerId));
     }
 
     public synchronized Optional<ModelPackDescriptor> findPack(
             String hierarchy) {
-        if (!publicationCommitted) {
+        if (!session.published()) {
             return Optional.empty();
         }
         return authority().catalog().packs().stream()
@@ -259,22 +304,53 @@ public final class ServerModelSession {
         var previous = authority();
         var nextGrants = requestedGrants.stream()
                 .filter(catalog.byModelId()::containsKey)
+                .filter(modelId -> !isIntrinsicDefault(catalog.byModelId().get(modelId)))
                 .collect(Collectors.toUnmodifiableSet());
         var next = buildAuthority(catalog, nextGrants, previous.selection(),
                 previous.ignoreGrants());
-        replaceAuthority(next);
-        publicationCommitted = true;
+        session.replace(reportAuthority(next), true, !previous.grants().equals(next.grants()),
+                !samePublishedEntries(previous, next));
+        authority = next;
         return new CatalogTransition(previous, next);
     }
 
+    /** Compare exactly the fields sent in a catalog entry, not local backing object identity. */
+    public static boolean samePublishedEntries(AuthoritySnapshot before, AuthoritySnapshot after) {
+        if (before.catalog() == after.catalog()) return true;
+        var previous = before.catalog().byModelId().entrySet().stream()
+                .filter(entry -> !isIntrinsicDefault(entry.getValue()))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
+                        (left, right) -> left, LinkedHashMap::new));
+        var current = after.catalog().byModelId().entrySet().stream()
+                .filter(entry -> !isIntrinsicDefault(entry.getValue()))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
+                        (left, right) -> left, LinkedHashMap::new));
+        if (previous.size() != current.size()) return false;
+        for (var item : previous.entrySet()) {
+            var next = current.get(item.getKey());
+            var old = item.getValue();
+            if (next == null || !old.entry().path().equals(next.entry().path())
+                    || old.entry().access() != next.entry().access()) return false;
+            var a = old.binding().content().representation();
+            var b = next.binding().content().representation();
+            if (a != b && (a == null || b == null || !a.identity().equals(b.identity()))) return false;
+        }
+        return true;
+    }
+
+    /** The built-in default is server-local authority, never a remote grant or wire entry. */
+    public static boolean isIntrinsicDefault(CatalogRecord record) {
+        return record != null
+                && record.location().rootKind() == CatalogRootKind.BUILTIN
+                && record.location().path().value().equals("default");
+    }
+
     public synchronized boolean hasPublishedCatalog() {
-        return publicationCommitted;
+        return session.published();
     }
 
     public synchronized void close() {
-        state = NegotiationState.CLOSED;
-        publicationCommitted = false;
-        playerStateFullAccepted = false;
+        session.close();
         authority = null;
     }
 
@@ -325,7 +401,7 @@ public final class ServerModelSession {
         if (record == null || record.binding().content().modelFile() == null) {
             return true;
         }
-        return record.binding().content().modelFile().getPlayer().getTextureNames()
+        return record.binding().content().modelFile().playerVariants()
                 .contains(textureId);
     }
 
@@ -341,10 +417,10 @@ public final class ServerModelSession {
     }
 
     private void replaceAuthority(AuthoritySnapshot next) {
-        if (authority != null
-                && !reportAuthority(authority).equals(reportAuthority(next))) {
-            playerStateFullAccepted = false;
-        }
+        boolean forcedAccessChanged = authority.ignoreGrants() != next.ignoreGrants()
+                || next.ignoreGrants() && !authority.selection().equals(next.selection());
+        session.replace(reportAuthority(next), false,
+                forcedAccessChanged || !authority.grants().equals(next.grants()));
         authority = next;
     }
 
@@ -356,6 +432,7 @@ public final class ServerModelSession {
                 .filter(record -> record.location().rootKind()
                         == CatalogRootKind.BUILTIN)
                 .filter(record -> record.location().path().value().equals("default"))
+                .sorted(java.util.Comparator.comparing(CatalogRecord::location))
                 .map(record -> record.entry().modelId())
                 .findFirst().orElse(null);
         return new ReportAuthority(intrinsicDefault, "");
@@ -405,12 +482,5 @@ public final class ServerModelSession {
         UNAUTHORIZED,
         NOT_FOUND,
         INVALID_REQUEST
-    }
-
-    private enum NegotiationState {
-        PENDING,
-        ACTIVE,
-        DECLINED,
-        CLOSED
     }
 }

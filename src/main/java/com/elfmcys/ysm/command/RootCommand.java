@@ -19,7 +19,6 @@ import org.jetbrains.annotations.NotNull;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 // 失败操作用 sender.sendMessage（后台看不到）
 // 成功操作用 notifyCommandListener（后台可见）
@@ -111,9 +110,7 @@ public class RootCommand extends CommandTreeBase {
         var model = ServerModelService.current().flatMap(ServerModelService::catalog)
                 .flatMap(snapshot -> snapshot.findPath(modelPath));
         if (model.isPresent()) {
-            List<String> textures = model.get().representation().view().getPlayer().getTextureNames().stream()
-                    .sorted()
-                    .toList();
+            var textures = new ArrayList<>(model.get().representation().view().playerVariants());
             textures.add(0, "-");
             return textures;
         }

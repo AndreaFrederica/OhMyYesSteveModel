@@ -351,9 +351,23 @@ public final class ClientModelService implements AutoCloseable {
     }
 
     public void disconnect(Object sessionOwner) {
-        audioRuntime.stopAll();
-        renderTargetManager.disconnect(sessionOwner);
-        catalogManager.endRemote();
+        // Keep the epoch installed through catalog callbacks. A reconnect cannot bind
+        // a new store until this connection has detached its own resources.
+        renderTargetManager.requireSession(sessionOwner);
+        var store = detachRemoteStore();
+        try {
+            try {
+                audioRuntime.stopAll();
+            } finally {
+                catalogManager.endRemote();
+            }
+        } finally {
+            try {
+                if (store != null) store.close();
+            } finally {
+                renderTargetManager.disconnect(sessionOwner);
+            }
+        }
     }
 
     public void tick() {
@@ -384,9 +398,26 @@ public final class ClientModelService implements AutoCloseable {
         }
     }
 
+    private com.elfmcys.ysm.client.renderer.GeneralMeshRenderHost sceneRenderer;
+
+    public synchronized com.elfmcys.ysm.client.renderer.GeneralMeshRenderHost sceneRenderer() {
+        if (closed.get()) throw new IllegalStateException("Client model service is closed");
+        if (sceneRenderer == null) sceneRenderer = new com.elfmcys.ysm.client.renderer.GeneralMeshRenderHost(512L << 20);
+        return sceneRenderer;
+    }
+
+    private synchronized void closeSceneRenderer() {
+        var old = sceneRenderer;
+        sceneRenderer = null;
+        if (old == null) return;
+        var mc = net.minecraft.client.Minecraft.getMinecraft();
+        if (mc.isCallingFromMinecraftThread()) old.close();
+        else mc.addScheduledTask(old::close);
+    }
+
     private void closeResourcesUnchecked() {
         try {
-            audioRuntime.close();
+            try { closeSceneRenderer(); } finally { audioRuntime.close(); }
         } finally {
             try {
                 exportPreviewRegistration.close();

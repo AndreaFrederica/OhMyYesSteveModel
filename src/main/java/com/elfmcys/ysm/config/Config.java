@@ -1,57 +1,45 @@
 package com.elfmcys.ysm.config;
 
-import com.elfmcys.ysm.config.util.ConfigBuilder;
-import com.elfmcys.ysm.config.util.ConfigUtil;
-import com.elfmcys.ysm.config.util.IFormatter;
-import net.minecraftforge.common.config.Configuration;
 import net.minecraftforge.fml.relauncher.Side;
-import org.jetbrains.annotations.NotNull;
-
-import java.io.File;
+import java.nio.file.Path;
 
 public final class Config {
-    private static Configuration config;
+    private static Path directory;
+    private static boolean client;
 
-    public static void init(File configFile, Side side) {
-        if (config != null) throw new IllegalStateException("Init have been performed!");
-        config = new Configuration(configFile);
-        readFromFile(side);
+    private Config() {}
+
+    public static synchronized void init(Path configRoot, Side side) {
+        if (directory != null) throw new IllegalStateException("Settings already initialized");
+        client = side.isClient();
+        Path target = configRoot.resolve("omysm");
+        sync(target, client, false);
+        directory = target;
     }
 
-    private static void readFromFile(Side side) {
-        build(ConfigBuilder.startReadingFromFile(config), side);
+    public static synchronized void save() {
+        if (directory == null) throw new IllegalStateException("Settings not initialized");
+        sync(directory, client, true);
     }
 
-    static void readFromProp() {
-        build(ConfigBuilder.startReadingFromProp(config), Side.CLIENT);
+    public static synchronized cc.sirrus.modernconfig.api.ConfigFile openClientSettings() {
+        if (directory == null || !client) throw new IllegalStateException("Client settings unavailable");
+        return SettingsStore.open(directory, true);
     }
 
-    public static void save() {
-        build(ConfigBuilder.startSaving(config), Side.CLIENT);
+    public static synchronized void reloadClientSettings() {
+        if (directory == null || !client) throw new IllegalStateException("Client settings unavailable");
+        sync(directory, true, false);
     }
 
-    private static void build(@NotNull ConfigBuilder builder, Side side) {
-        builder.setLangKeyPrefix("config.yes_steve_model");
-        builder.setLangKeyFormatter(IFormatter.IDENTITY);
-
-        if (side.isClient()) {
-            builder.pushCategory(ConfigUtil.CATEGORY_CLIENT);
-            ClientConfig.build(builder);
-            ExtraPlayerScreenConfig.build(builder);
-            LoadingStateScreenConfig.build(builder);
-            builder.popCategory();
+    static void sync(Path target, boolean client, boolean writing) {
+        try (var settings = new SettingsStore(target, client, writing)) {
+            if (client) {
+                ClientConfig.build(settings);
+                ExtraPlayerScreenConfig.build(settings);
+                LoadingStateScreenConfig.build(settings);
+            } else ServerConfig.build(settings);
+            settings.save();
         }
-
-        if (side.isServer()) {
-            builder.pushCategory(ConfigUtil.CATEGORY_SERVER);
-            ServerConfig.build(builder);
-            builder.popCategory();
-        }
-
-        builder.finishBuilding();
-    }
-
-    static Configuration getConfig() {
-        return config;
     }
 }

@@ -16,7 +16,7 @@ import com.elfmcys.ysm.geckolib3.core.builder.controller.AnimationControllerData
 import com.elfmcys.ysm.geckolib3.core.molang.value.IValue;
 import com.elfmcys.ysm.geckolib3.file.AnimationControllerFile;
 import com.elfmcys.ysm.format.schema.model.views.ModelInfoView;
-import com.elfmcys.ysm.model.domain.Hash256;
+import com.elfmcys.ysm.model.domain.ModelFileIdentity;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceMap;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceMaps;
 import it.unimi.dsi.fastutil.objects.Object2ReferenceOpenHashMap;
@@ -29,7 +29,8 @@ public final class ModelRenderTargetAssembler {
     private ModelRenderTargetAssembler() {
     }
 
-    public static ModelRenderTarget build(Hash256 modelHash, ModelRenderTargetBuildInput data) {
+    public static ModelRenderTarget build(ModelFileIdentity identity, ModelRenderTargetBuildInput data,
+                                          cc.sirrus.ysmlib.v2.ModelLibrary.CpmAsset cpm) {
         var assets = buildCommonAssets(data);
         final RenderTargetResources targetResources;
         if (data.target() instanceof PlayerModelData player) {
@@ -41,7 +42,7 @@ public final class ModelRenderTargetAssembler {
         } else {
             throw new IllegalArgumentException("Unsupported model render target data: " + data.target().getClass());
         }
-        return new ModelRenderTarget(modelHash, data.renderTargetId(), targetResources, assets, data.info());
+        return new ModelRenderTarget(identity, data.renderTargetId(), targetResources, assets, data.info(), cpm);
     }
 
     private static PlayerModelResources buildPlayerModel(PlayerModelData player, ModelInfoView info, CommonAsset assets) {

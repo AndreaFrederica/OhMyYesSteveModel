@@ -457,6 +457,32 @@ class RemoteCatalogActivationTest {
     }
 
     @Test
+    void grantChangeKeepsOnlyOnePendingRequestAndDetachesClientMetadata() throws Exception {
+        var entry = new PublicationEntry(identity, new HierarchyPath("auth"), CatalogAccess.AUTHORIZED);
+        var before = new RemotePublicationSnapshot(List.of(entry), Set.of(), List.of(), Map.of());
+        var after = before.withCollections(Set.of(identity.modelId()), List.of(), Map.of());
+        var fetch = new CompletableFuture<UniBuffer>();
+        var attempts = new AtomicInteger();
+        try (var owner = new RemoteCatalogActivation(CatalogIndexSnapshot::empty, CatalogSnapshot.empty(),
+                new RemoteModelStore(temp.resolve("grant-only")), metadata(request -> {
+                    attempts.incrementAndGet();
+                    return fetch;
+                }), Runnable::run)) {
+            var first = owner.activate(before);
+            var second = owner.activate(after);
+            assertEquals(1, attempts.get());
+            assertFalse(fetch.isCancelled());
+            fetch.complete(prefix());
+            var snapshot = second.join();
+            assertSame(after, snapshot.publication());
+            var state = assertInstanceOf(ActivationSnapshot.Ready.class, snapshot.entries().get(identity.modelId()));
+            assertSame(first.join().entries().get(identity.modelId()), state);
+            assertFalse(state.record().binding().content().representation().hasMetadataPrefix());
+            assertTrue(content.representation().hasMetadataPrefix());
+        }
+    }
+
+    @Test
     void publicationSupersessionRestartsUnchangedPendingMetadataOwners() throws Exception {
         var unchanged = new PublicationEntry(identity, new HierarchyPath("unchanged"),
                 CatalogAccess.PUBLIC);
@@ -493,6 +519,42 @@ class RemoteCatalogActivationTest {
         assertThrows(CompletionException.class, stale::join);
         assertTrue(current.join().failures().isEmpty());
         owner.close();
+    }
+
+    @Test
+    void restartRetiresOnlyTheLastSubscriberOfAMetadataBatch() throws Exception {
+        var first = new PublicationEntry(identity, new HierarchyPath("one"), CatalogAccess.PUBLIC);
+        var second = new PublicationEntry(new ModelFileIdentity(hash(60), hash(61)),
+                new HierarchyPath("two"), CatalogAccess.PUBLIC);
+        var action = new CompletableFuture<Void>();
+        try (var store = new RemoteModelStore(temp.resolve("restart-batch"));
+             var owner = new RemoteCatalogActivation(CatalogIndexSnapshot::empty, CatalogSnapshot.empty(),
+                     store, (requests, receiver) -> action, Runnable::run)) {
+            var result = owner.activate(new RemotePublicationSnapshot(List.of(first, second), Set.of(), List.of(), Map.of()));
+            owner.restart(Set.of(first.modelId()));
+            assertFalse(action.isCancelled());
+            owner.restart(Set.of(second.modelId()));
+            assertTrue(action.isCancelled());
+            assertThrows(CompletionException.class, result::join);
+        }
+    }
+
+    @Test
+    void rejectedMetadataCommitCanBeRetriedWithoutChangingPublication() throws Exception {
+        var admissions = new AtomicInteger();
+        try (var store = new RemoteModelStore(temp.resolve("worker-retry"));
+             var owner = new RemoteCatalogActivation(CatalogIndexSnapshot::empty, CatalogSnapshot.empty(),
+                     store, metadata(request -> CompletableFuture.completedFuture(prefix())), task -> {
+                         if (admissions.incrementAndGet() == 2) throw new java.util.concurrent.RejectedExecutionException();
+                         task.run();
+                     })) {
+            var publication = publication(identity.modelId(), identity.containerId(), "remote");
+            var failed = owner.activate(publication).join();
+            assertEquals(ActivationFailure.Kind.TRANSIENT_ACCESS, failed.failures().getFirst().failure().kind());
+            assertTrue(store.probeMetadata(identity).isEmpty());
+            owner.restart(Set.of(identity.modelId()));
+            assertTrue(owner.activate(publication).join().failures().isEmpty());
+        }
     }
 
     @Test

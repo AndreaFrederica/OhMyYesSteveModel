@@ -1,5 +1,6 @@
 package com.elfmcys.ysm.model.session.client;
 
+import cc.sirrus.ysmlib.v2.sync.ActivationPipeline;
 import com.elfmcys.ysm.buffer.ArrayBuffer;
 import com.elfmcys.ysm.format.AssetLoadException;
 import com.elfmcys.ysm.model.catalog.content.CatalogContentBinding;
@@ -24,20 +25,16 @@ import com.elfmcys.ysm.model.session.client.state.RemotePublicationSnapshot;
 import com.elfmcys.ysm.model.storage.ManagedContainer;
 import java.io.IOException;
 import java.nio.file.FileSystemException;
-import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
+import cc.sirrus.ysmlib.v2.storage.RemoteBatch;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** One connection's active/local/cache/server activation pipeline. */
@@ -45,13 +42,10 @@ public final class RemoteCatalogActivation implements AutoCloseable {
     private final Supplier<CatalogIndexSnapshot> localIndex;
     private final RemoteModelStore store;
     private final RemoteMetadataFetcher fetcher;
-    private final Executor workers;
-    private final AtomicBoolean closed = new AtomicBoolean();
-    private final Map<Hash256, EntryOwner> owners = new LinkedHashMap<>();
-    private final Set<CompletableFuture<?>> metadataActions = new HashSet<>();
+    private final ActivationPipeline<Hash256, PublicationEntry, RemotePublicationSnapshot,
+            ActivationSnapshot.State, ActivationSnapshot, RemoteBatch<Hash256, ModelFileIdentity, byte[]>> pipeline;
     private volatile CatalogSnapshot active;
-    private RemotePublicationSnapshot publication;
-    private boolean activeReleased;
+    private volatile boolean closed;
 
     public RemoteCatalogActivation(Supplier<CatalogIndexSnapshot> localIndex,
                                    CatalogSnapshot active,
@@ -62,7 +56,11 @@ public final class RemoteCatalogActivation implements AutoCloseable {
         this.active = Objects.requireNonNull(active, "active");
         this.store = Objects.requireNonNull(store, "store");
         this.fetcher = Objects.requireNonNull(fetcher, "fetcher");
-        this.workers = Objects.requireNonNull(workers, "workers");
+        // Publication access/path metadata can change without changing the
+        // actual model container. Keep an in-flight V2 transfer for that case;
+        // only the canonical model/container identity retires the work.
+        pipeline = new ActivationPipeline<>(ClientModelSession.ADAPTER, new MetadataBackend(), workers,
+                (left, right) -> left != null && right != null && left.identity().equals(right.identity()));
     }
 
     public CompletableFuture<ActivationSnapshot> activate(
@@ -72,161 +70,58 @@ public final class RemoteCatalogActivation implements AutoCloseable {
     }
 
     public CompletableFuture<ActivationSnapshot> activate(ActivationSnapshot base) {
+        return activate(base, () -> !closed);
+    }
+
+    /**
+     * Activate for a connection-owned lifetime.  The host supplies the full
+     * world/session/entity/owner-token fence; V2 keeps the shared transfer alive
+     * for other subscribers but prevents this stale caller from publishing a
+     * snapshot after a reconnect, world switch, or appearance replacement.
+     */
+    public CompletableFuture<ActivationSnapshot> activate(
+            ActivationSnapshot base, BooleanSupplier current) {
         Objects.requireNonNull(base, "base");
-        var starts = new ArrayList<EntryOwner>();
-        var retired = new ArrayList<EntryOwner>();
-        var cancelledActions = new ArrayList<CompletableFuture<?>>();
-        var results = new LinkedHashMap<Hash256,
-                CompletableFuture<ActivationSnapshot.State>>();
-        synchronized (this) {
-            if (closed.get()) {
-                return CompletableFuture.failedFuture(
-                        new IllegalStateException("Activation owner is closed"));
-            }
-            if (publication != null && !publication.equals(base.publication())) {
-                retired.addAll(owners.values());
-                owners.clear();
-                cancelledActions.addAll(metadataActions);
-                metadataActions.clear();
-            }
-            publication = base.publication();
-            owners.entrySet().removeIf(current -> {
-                var expected = publication.entries().get(current.getKey());
-                var state = base.entries().get(current.getKey());
-                if (expected != null && expected.equals(current.getValue().entry)
-                        && state instanceof ActivationSnapshot.Pending) {
-                    return false;
-                }
-                retired.add(current.getValue());
-                return true;
-            });
-            base.entries().forEach((modelId, state) -> {
-                if (!(state instanceof ActivationSnapshot.Pending pending)) {
-                    results.put(modelId, CompletableFuture.completedFuture(state));
-                    return;
-                }
-                var owner = owners.get(modelId);
-                if (owner == null) {
-                    owner = new EntryOwner(pending.publication());
-                    owners.put(modelId, owner);
-                    starts.add(owner);
-                }
-                results.put(modelId, owner.result);
-            });
+        if (closed) return CompletableFuture.failedFuture(new CancellationException("Remote catalog activation is closed"));
+        var lifetime = Objects.requireNonNull(current, "current");
+        var subscription = pipeline.activate(base, () -> !closed && lifetime.getAsBoolean());
+        // Keep the successfully resolved snapshot as the next probe source.
+        // Clearing it on every completion made a later publication revision
+        // reopen/revalidate containers that were already authoritative and
+        // discarded usable ready entries when one sibling failed.
+        subscription.thenAccept(snapshot -> {
+            // A caller-local fence can expire after the shared pipeline has
+            // completed.  Do not let that stale completion become the next
+            // probe baseline for a later connection/session.
+            if (!closed && lifetime.getAsBoolean()) active = snapshot.readyCatalog();
+        });
+        return subscription;
+    }
+
+    public void restart(Set<Hash256> modelIds) {
+        if (closed) return;
+        pipeline.restart(Objects.requireNonNull(modelIds, "modelIds"));
+    }
+
+    // Only newly opened handles are detached. Never close a borrowed local catalog representation.
+    private static ActivationSnapshot.Ready ready(PublicationEntry entry, ManagedContainer content) {
+        try (var owned = content.representation()) {
+            return new ActivationSnapshot.Ready(entry, record(entry, content.withoutMetadataPrefix()));
         }
-        retired.forEach(EntryOwner::close);
-        cancelledActions.forEach(action -> action.cancel(false));
-        var all = CompletableFuture.allOf(results.values()
-                .toArray(CompletableFuture[]::new));
-        var batch = all.thenApply(ignored -> {
-            var states = new LinkedHashMap<Hash256, ActivationSnapshot.State>();
-            results.forEach((modelId, result) -> states.put(modelId, result.join()));
-            return new ActivationSnapshot(base.publication(), states);
-        }).whenComplete((ignored, failure) -> {
-            if (failure == null) {
-                releaseActive();
-            }
-        });
-        start(starts);
-        return batch;
     }
 
-    public synchronized void restart(Set<Hash256> modelIds) {
-        Objects.requireNonNull(modelIds, "modelIds");
-        modelIds.forEach(modelId -> {
-            var owner = owners.remove(modelId);
-            if (owner != null) {
-                owner.close();
-            }
-        });
-    }
-
-    private void start(List<EntryOwner> starts) {
-        if (starts.isEmpty()) {
-            return;
-        }
-        var local = new LinkedHashMap<EntryOwner,
-                CompletableFuture<ActivationSnapshot.State>>();
-        starts.forEach(owner -> {
-            var lookup = CompletableFuture.supplyAsync(
-                    () -> activateLocal(owner, owner.entry), workers);
-            owner.bind(lookup);
-            local.put(owner, lookup);
-        });
-        var settled = local.values().stream()
-                .map(lookup -> lookup.handle((state, failure) -> null))
-                .toArray(CompletableFuture[]::new);
-        CompletableFuture.allOf(settled).whenComplete((ignored, impossible) -> {
-                    var missing = new ArrayList<EntryOwner>();
-                    local.forEach((owner, lookup) -> {
-                        try {
-                            var state = lookup.join();
-                            if (state == null) {
-                                missing.add(owner);
-                            } else {
-                                finish(owner, state);
-                            }
-                        } catch (CompletionException | CancellationException failure) {
-                            finishFailure(owner, failure);
-                        }
-                    });
-                    fetchMetadata(missing);
-                });
-    }
-
-    private ActivationSnapshot.State activateLocal(EntryOwner owner, PublicationEntry entry) {
-        try {
-            requireOpen(owner);
-            var current = active.byModelId().get(entry.modelId());
-            if (current != null && entry.identity().equals(
-                    current.binding().content().representation().identity())) {
-                return new ActivationSnapshot.Ready(entry,
-                        record(entry, current.binding().content()));
-            }
-            var currentIndex = Objects.requireNonNull(
-                    localIndex.get(), "local index supplier returned null");
-            var candidates = currentIndex.findCandidates(entry.identity());
-            for (var candidate : candidates) {
-                if (!candidate.identity().equals(entry.identity())) {
-                    continue;
-                }
-                var content = openCandidate(owner, candidate);
-                if (content != null) {
-                    return new ActivationSnapshot.Ready(entry, record(entry, content));
-                }
-            }
-            if (current != null && current.binding().content() instanceof ManagedContainer) {
-                return new ActivationSnapshot.Ready(entry,
-                        record(entry, current.binding().content()));
-            }
-            for (var candidate : candidates) {
-                if (candidate.identity().equals(entry.identity())) {
-                    continue;
-                }
-                var content = openCandidate(owner, candidate);
-                if (content != null) {
-                    return new ActivationSnapshot.Ready(entry, record(entry, content));
-                }
-            }
-            var cached = store.probeMetadata(entry.identity());
-            if (cached.isPresent()) {
-                return new ActivationSnapshot.Ready(entry,
-                        record(entry, cached.orElseThrow()));
-            }
-            return null;
-        } catch (AssetLoadException failure) {
-            return failed(entry, failure.reason(), failure.getMessage());
-        } catch (IOException | RuntimeException failure) {
-            return failed(entry, AssetLoadException.Reason.CONTENT, failure.getMessage());
+    private static ActivationSnapshot.Ready ready(PublicationEntry entry, RemoteModelContent content) {
+        try (var owned = content.representation()) {
+            return new ActivationSnapshot.Ready(entry, record(entry, content.withoutMetadataPrefix()));
         }
     }
 
     private static ManagedContainer openCandidate(
-            EntryOwner owner,
+            BooleanSupplier cancelled,
             CatalogIndexEntry candidate)
             throws AssetLoadException {
         try {
-            if (owner.cancelled()) {
+            if (cancelled.getAsBoolean()) {
                 throw AssetLoadException.access("Remote catalog activation is closed");
             }
             return ManagedContainer.openIndexed(candidate);
@@ -244,71 +139,68 @@ public final class RemoteCatalogActivation implements AutoCloseable {
         }
     }
 
-    private void fetchMetadata(List<EntryOwner> owners) {
-        if (owners.isEmpty()) {
-            return;
-        }
-        var byContainer = new LinkedHashMap<Hash256, List<EntryOwner>>();
-        owners.forEach(owner -> byContainer.computeIfAbsent(
-                owner.entry.identity().containerId(), ignored -> new ArrayList<>()).add(owner));
-        var identities = byContainer.values().stream()
-                .map(entries -> entries.get(0).entry.identity())
-                .sorted(Comparator.comparing(
-                        ModelFileIdentity::containerId))
-                .toList();
-        var prefixes = new LinkedHashMap<Hash256, byte[]>();
-        var transfer = fetcher.fetchMetadata(identities, (identity, metadataPrefix) -> {
-            var bytes = new byte[metadataPrefix.size()];
-            metadataPrefix.nio().get(bytes);
-            prefixes.put(identity.containerId(), bytes);
-        });
-        trackMetadataAction(transfer);
-        transfer.whenComplete((ignored, failure) -> {
-            if (failure != null) {
-                owners.forEach(owner -> finishFailure(owner, failure));
-                return;
+    private final class MetadataBackend implements ActivationPipeline.Backend<PublicationEntry,
+            ActivationSnapshot.State, RemoteBatch<Hash256, ModelFileIdentity, byte[]>> {
+        @Override public ActivationSnapshot.State probe(PublicationEntry entry, BooleanSupplier cancelled)
+                throws IOException {
+            var current = active.byModelId().get(entry.modelId());
+            if (current != null && entry.identity().equals(
+                    current.binding().content().representation().identity())) {
+                return new ActivationSnapshot.Ready(entry, record(entry, current.binding().content()));
             }
-            var commit = CompletableFuture.supplyAsync(() -> {
-                var candidates = new LinkedHashMap<EntryOwner,
-                        RemoteModelContent>();
-                try {
-                    for (var owner : owners) {
-                        requireOpen(owner);
-                        var prefix = prefixes.get(owner.entry.identity().containerId());
-                        if (prefix == null) throw new IOException(
-                                "Metadata action completed without an exact prefix");
-                        candidates.put(owner, store.commitMetadataPrefix(
-                                owner.entry.identity(), ArrayBuffer.borrow(prefix)));
-                    }
-                    return candidates;
-                } catch (IOException failureCause) {
-                    candidates.values().forEach(content -> content.representation().close());
-                    throw new CompletionException(failureCause);
+            var currentIndex = Objects.requireNonNull(
+                    localIndex.get(), "local index supplier returned null");
+            var candidates = currentIndex.findCandidates(entry.identity());
+            for (var candidate : candidates) {
+                if (!candidate.identity().equals(entry.identity())) {
+                    continue;
                 }
-            }, workers);
-            trackMetadataAction(commit);
-            commit.whenComplete((candidates, commitFailure) -> {
-                if (commitFailure != null) {
-                    owners.forEach(owner -> finishFailure(owner, commitFailure));
-                    return;
+                var content = openCandidate(cancelled, candidate);
+                if (content != null) {
+                    return ready(entry, content);
                 }
-                owners.forEach(owner -> finish(owner, new ActivationSnapshot.Ready(
-                        owner.entry, record(owner.entry, candidates.get(owner)))));
-            });
-        });
-    }
+            }
+            // Never satisfy an authoritative publication with a merely
+            // path-compatible or stale candidate.  The identity is the
+            // publication contract; using a different local container here
+            // would make the activation look ready while rendering bytes from
+            // another revision/model.  Older code fell back to the current
+            // ManagedContainer and to arbitrary index candidates, which also
+            // allowed a cache hit from a previous server to cross the fence.
+            var cached = store.probeMetadata(entry.identity());
+            if (cached.isPresent()) {
+                return ready(entry, cached.orElseThrow());
+            }
+            return null;
+        }
 
-    private synchronized void trackMetadataAction(CompletableFuture<?> action) {
-        if (closed.get()) {
-            action.cancel(false);
-            return;
+        @Override public CompletableFuture<RemoteBatch<Hash256, ModelFileIdentity, byte[]>> fetch(List<PublicationEntry> missing) {
+            var identities = missing.stream().map(PublicationEntry::identity)
+                    .sorted(Comparator.comparing(ModelFileIdentity::containerId)).toList();
+            return RemoteBatch.fetch(identities, ModelFileIdentity::containerId, IOException::new,
+                    receiver -> fetcher.fetchMetadata(identities, (identity, prefix) ->
+                            receiver.accept(identity, () -> {
+                                byte[] data = new byte[prefix.size()];
+                                prefix.nio().duplicate().get(data);
+                                return data;
+                            })));
         }
-        metadataActions.add(action);
-        action.whenComplete((ignored, failure) -> {
-            synchronized (RemoteCatalogActivation.this) {
-                metadataActions.remove(action);
-            }
-        });
+
+        @Override public ActivationSnapshot.State resolve(PublicationEntry entry, RemoteBatch<Hash256, ModelFileIdentity, byte[]> prefixes,
+                                                           BooleanSupplier cancelled) throws IOException {
+            var prefix = prefixes.find(entry.identity());
+            if (prefix == null) throw new IOException("Missing exact metadata prefix");
+            if (cancelled.getAsBoolean()) throw new CancellationException();
+            return ready(entry, store.commitMetadataPrefix(entry.identity(), ArrayBuffer.borrow(prefix)));
+        }
+
+        @Override public ActivationSnapshot.State failure(PublicationEntry entry, Throwable cause) {
+            var reason = cause instanceof AssetLoadException asset ? asset.reason()
+                    : cause instanceof CancellationException || cause instanceof RejectedExecutionException
+                    || cause instanceof FileSystemException || cause instanceof SecurityException
+                    ? AssetLoadException.Reason.ACCESS : AssetLoadException.Reason.CONTENT;
+            return failed(entry, reason, cause.getMessage());
+        }
     }
 
     private static CatalogRecord record(PublicationEntry entry, ModelContent content) {
@@ -328,124 +220,9 @@ public final class RemoteCatalogActivation implements AutoCloseable {
                 message == null || message.isBlank() ? "Model activation failed" : message));
     }
 
-    private void requireOpen(EntryOwner owner) throws AssetLoadException {
-        if (closed.get() || owner.cancelled()) {
-            throw AssetLoadException.access("Remote catalog activation is closed");
-        }
-    }
-
-    private void finishFailure(EntryOwner owner, Throwable error) {
-        if (owner.cancelled()) {
-            return;
-        }
-        var cause = unwrap(error);
-        if (cause instanceof AssetLoadException asset) {
-            finish(owner, failed(owner.entry, asset.reason(), asset.getMessage()));
-        } else if (cause instanceof IOException io) {
-            finish(owner, failed(owner.entry,
-                    AssetLoadException.Reason.CONTENT, io.getMessage()));
-        } else if (cause instanceof CancellationException) {
-            finish(owner, failed(owner.entry,
-                    AssetLoadException.Reason.ACCESS, cause.getMessage()));
-        } else if (cause instanceof Error fatal) {
-            throw fatal;
-        } else {
-            finish(owner, failed(owner.entry,
-                    AssetLoadException.Reason.CONTENT, cause.getMessage()));
-        }
-    }
-
-    private static Throwable unwrap(Throwable error) {
-        var current = error;
-        while ((current instanceof CompletionException || current instanceof ExecutionException)
-                && current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current;
-    }
-
-    private void finish(EntryOwner owner, ActivationSnapshot.State state) {
-        synchronized (this) {
-            var expected = publication == null ? null
-                    : publication.entries().get(owner.entry.modelId());
-            if (closed.get() || owners.get(owner.entry.modelId()) != owner
-                    || !owner.entry.equals(expected)) {
-                owner.result.completeExceptionally(
-                        new CancellationException("Activation owner was superseded"));
-            } else {
-                owner.result.complete(state);
-            }
-        }
-        owner.terminal();
-    }
-
-    private synchronized void releaseActive() {
-        if (!activeReleased) {
-            activeReleased = true;
-            active = CatalogSnapshot.empty();
-        }
-    }
-
-    @Override
-    public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
-        synchronized (this) {
-            metadataActions.forEach(action -> action.cancel(false));
-            metadataActions.clear();
-            owners.values().forEach(EntryOwner::close);
-            owners.clear();
-            publication = null;
-            active = CatalogSnapshot.empty();
-        }
-    }
-
-    private static final class EntryOwner implements AutoCloseable {
-        private final PublicationEntry entry;
-        private final CompletableFuture<ActivationSnapshot.State> result =
-                new CompletableFuture<>();
-        private CompletableFuture<?> active;
-        private boolean cancelled;
-
-        private EntryOwner(PublicationEntry entry) {
-            this.entry = entry;
-        }
-
-        private synchronized boolean cancelled() {
-            return cancelled;
-        }
-
-        private void bind(CompletableFuture<?> next) {
-            synchronized (this) {
-                if (!cancelled) {
-                    active = next;
-                    return;
-                }
-            }
-            next.cancel(false);
-        }
-
-        private synchronized void terminal() {
-            active = null;
-        }
-
-        @Override
-        public void close() {
-            final CompletableFuture<?> cancellation;
-            synchronized (this) {
-                if (cancelled) {
-                    return;
-                }
-                cancelled = true;
-                cancellation = active;
-                active = null;
-            }
-            if (cancellation != null) {
-                cancellation.cancel(false);
-            }
-            result.completeExceptionally(
-                    new CancellationException("Activation owner was superseded"));
-        }
+    @Override public void close() {
+        closed = true;
+        pipeline.close();
+        active = CatalogSnapshot.empty();
     }
 }

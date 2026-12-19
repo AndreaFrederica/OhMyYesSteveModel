@@ -214,6 +214,12 @@ public class GeoBuilder {
             this.widthScale = widthScale;
             this.legacyInfo = legacyInfo;
         }
+
+        public com.elfmcys.ysm.proto.mixel.asset.model.data.GeoModel model() { return model; }
+        public Stats stats() { return stats; }
+        public float heightScale() { return heightScale; }
+        public float widthScale() { return widthScale; }
+        @Nullable public ExtraInfo legacyInfo() { return legacyInfo; }
     }
 
     public static final class Stats {
@@ -221,7 +227,7 @@ public class GeoBuilder {
         int cubes;
         int faces;
 
-        ModelStats toProto() {
+        public ModelStats toProto() {
             return ModelStats.newBuilder()
                     .setBones(bones)
                     .setCubes(cubes)

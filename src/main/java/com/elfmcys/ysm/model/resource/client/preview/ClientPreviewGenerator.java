@@ -38,6 +38,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** Client-tick owner for bounded preview and export operations. */
 public final class ClientPreviewGenerator implements Closeable {
@@ -280,7 +281,8 @@ public final class ClientPreviewGenerator implements Closeable {
         var slot = operation.begin();
         dispatchWorker(operation, slot, () -> {
             try {
-                return new DetachedFact(detached.request(), detached.loader().load(), null);
+                return new DetachedFact(detached.request(), detached.loader().load(
+                        () -> closed.get() || slot.isClosed() || operation.output().isCancelled()), null);
             } catch (Throwable failure) {
                 return new DetachedFact(detached.request(), null, failure);
             }
@@ -627,15 +629,15 @@ public final class ClientPreviewGenerator implements Closeable {
             return new AwaitingTarget(request, targets.getOrStartReady(request));
         }
         return new DetachedTarget(request,
-                () -> loadDetached(loader, content, request));
+                cancelled -> loadDetached(loader, content, request, cancelled));
     }
 
     private static ModelRenderTargetLoader.ModelCandidate loadDetached(
             ModelRenderTargetLoader loader, ModelContent content,
-            ResourceRequest request) throws Throwable {
+            ResourceRequest request, BooleanSupplier cancelled) throws Throwable {
         var key = ClientModelRenderTargetManager.resolveEffectiveKey(
-                content.representation().view().getManifest(), request);
-        var outcome = loader.load(() -> false, content, key,
+                content.representation().view(), request);
+        var outcome = loader.load(cancelled, content, key,
                 false, ModelResourceFailures.none());
         if (outcome instanceof ModelRenderTargetLoader.LoadResult.Failed failed) {
             throw failed.failure().cause();
@@ -688,7 +690,7 @@ public final class ClientPreviewGenerator implements Closeable {
         }
     }
 
-    /** 转成编码器需要的 RGBA 原生缓冲（ABGR int → RGBA byte）。 */
+    /** 转成编码器需要的 RGBA 原生缓冲（ARGB int → RGBA byte）。 */
     private static NativeBuffer toPixels(BufferedImage image) {
         var width = image.getWidth();
         var height = image.getHeight();
@@ -697,10 +699,10 @@ public final class ClientPreviewGenerator implements Closeable {
         var out = pixels.nio();
         try {
             for (var value : argb) {
-                out.put((byte) (value & 0xFF));
-                out.put((byte) ((value >>> 8) & 0xFF));
                 out.put((byte) ((value >>> 16) & 0xFF));
-                out.put((byte) (value >>> 24));
+                out.put((byte) ((value >>> 8) & 0xFF));
+                out.put((byte) (value & 0xFF));
+                out.put((byte) ((value >>> 24) & 0xFF));
             }
             out.flip();
         } catch (RuntimeException | Error error) {
@@ -744,7 +746,7 @@ public final class ClientPreviewGenerator implements Closeable {
 
     @FunctionalInterface
     interface DetachedLoader {
-        ModelRenderTargetLoader.ModelCandidate load() throws Throwable;
+        ModelRenderTargetLoader.ModelCandidate load(BooleanSupplier cancelled) throws Throwable;
     }
 
     @FunctionalInterface

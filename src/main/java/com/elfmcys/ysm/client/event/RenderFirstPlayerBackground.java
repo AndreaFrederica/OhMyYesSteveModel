@@ -13,6 +13,9 @@ import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.util.math.MathHelper;
 import net.minecraftforge.client.event.RenderHandEvent;
+import net.minecraftforge.client.event.RenderSpecificHandEvent;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.EnumHandSide;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.Mod;
@@ -25,6 +28,26 @@ public class RenderFirstPlayerBackground {
      * 因为 RenderHandEvent 可有几率会渲染多次，所以为了避免多次渲染，这样设计
      */
     private static boolean ALREADY_RENDERED = false;
+
+    @SubscribeEvent
+    public static void onRenderSceneHand(RenderSpecificHandEvent event) {
+        if (!YesSteveModel.isAvailable() || ClientConfig.DISABLE_SELF_MODEL || ClientConfig.DISABLE_SELF_HANDS) return;
+        var mc = Minecraft.getMinecraft();
+        var player = mc.player;
+        if (player == null || mc.getRenderViewEntity() != player || player.isInvisible()) return;
+        var cap = player.getCapability(PlayerAnimatableCapabilityProvider.CAP, null);
+        if (cap == null || !cap.isInitializedAndEnabled()) return;
+        cap.checkModelUpdate();
+        if (!cap.usesSceneRenderer()) return;
+        boolean main = event.getHand() == EnumHand.MAIN_HAND;
+        boolean left = main == (player.getPrimaryHand() == EnumHandSide.LEFT);
+        try {
+            if (com.elfmcys.ysm.client.renderer.SceneEntityRenderer.replacesHand(cap, event.getPartialTicks(), left,
+                    event.getItemStack().isEmpty())) event.setCanceled(true);
+        } catch (java.io.IOException | RuntimeException error) {
+            YesSteveModel.LOGGER.debug("Cannot draw first-person scene model {}", cap.getModelId(), error);
+        }
+    }
 
     @SubscribeEvent
     public static void onRenderLevelLase(RenderWorldLastEvent event) {
