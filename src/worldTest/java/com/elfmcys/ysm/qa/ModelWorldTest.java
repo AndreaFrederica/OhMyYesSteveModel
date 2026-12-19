@@ -185,7 +185,7 @@ public final class ModelWorldTest {
                         .filter(cc.sirrus.modernconfig.ui.widget.SettingsTabs.class::isInstance).findFirst();
                 if (tabs.isPresent()) {
                     var children = tabs.get().getChildren();
-                    press(config, children.get(children.size() - (ticks == 86 ? 1 : 2)));
+                    press(config, children.get(children.size() - (ticks == 86 ? 4 : 5)));
                 }
             }
             case 91 -> {
@@ -198,7 +198,7 @@ public final class ModelWorldTest {
                 var config = (ConfigScreen) mc.currentScreen;
                 var root = config.getScreen().getMainPanel();
                 if (ticks == 96) screenshot(mc, "settings");
-                press(config, widgets(root).filter(ContentButton.class::isInstance).findFirst().orElseThrow());
+                press(config, widgets(root).filter(ContentButton.class::isInstance).skip(1).findFirst().orElseThrow());
                 boolean baseline = ticks == 120 ? !originalFlag : originalFlag;
                 if (ClientConfig.DISABLE_SELF_MODEL != baseline) throw new AssertionError("Draft leaked");
                 var actions = widgets(root).filter(SettingsActions.class::isInstance).findFirst().orElseThrow();

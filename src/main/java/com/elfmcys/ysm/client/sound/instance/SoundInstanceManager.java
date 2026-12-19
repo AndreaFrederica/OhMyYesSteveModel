@@ -2,6 +2,7 @@ package com.elfmcys.ysm.client.sound.instance;
 
 import com.elfmcys.ysm.geckolib3.model.AnimatableEntity;
 import com.elfmcys.ysm.init.ModSounds;
+import com.elfmcys.ysm.mixin.client.SoundHandlerAccessor;
 import com.elfmcys.ysm.util.IdUtil;
 import it.unimi.dsi.fastutil.ints.Int2ReferenceOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
@@ -68,7 +69,8 @@ public class SoundInstanceManager {
         Minecraft.getMinecraft().addScheduledTask(() -> {
             var sounds = Minecraft.getMinecraft().getSoundHandler();
             sounds.playSound(instance);
-            if (!sounds.isSoundPlaying(instance)) {
+            var manager = ((SoundHandlerAccessor) sounds).ysm$getSoundManager();
+            if (!((YsmSoundManagerExtension) manager).ysm$isSoundRegistered(instance)) {
                 instance.setStopped();
             }
         });

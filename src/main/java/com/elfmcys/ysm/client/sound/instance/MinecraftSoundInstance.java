@@ -15,6 +15,7 @@ public class MinecraftSoundInstance extends MovingSound implements ICanStopSound
     public MinecraftSoundInstance(SoundEvent soundEvent, Entity entity) {
         super(soundEvent, SoundCategory.PLAYERS);
         this.entity = entity;
+        this.volume = this.configuredVolume * (float) ClientConfig.SOUND_VOLUME / 100.0f;
         this.xPosF = (float) this.entity.posX;
         this.yPosF = (float) this.entity.posY;
         this.zPosF = (float) this.entity.posZ;
@@ -34,6 +35,7 @@ public class MinecraftSoundInstance extends MovingSound implements ICanStopSound
 
     public void setConfiguredVolume(float volume) {
         this.configuredVolume = volume;
+        this.volume = this.configuredVolume * (float) ClientConfig.SOUND_VOLUME / 100.0f;
     }
 
     public void setPitch(float pitch) {

@@ -355,6 +355,7 @@ dependencies {
     processorTestImplementation files(relocateProcessorAsmTask.flatMap { it.archiveFile })
     processorTestImplementation platform('org.junit:junit-bom:5.11.4')
     processorTestImplementation 'org.junit.jupiter:junit-jupiter'
+    processorTestRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     processorTestImplementation 'com.google.code.gson:gson:2.10.1'
 
     /*

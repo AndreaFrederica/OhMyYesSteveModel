@@ -18,6 +18,7 @@
     "client.RenderGlobalMixin",
     "client.RenderLivingBaseMixin",
     "client.RenderManagerMixin",
+    "client.SoundHandlerAccessor",
     "client.SoundManagerMixin",
     "client.VertexFormatAccessor",
     "client.WorldClientMixin"

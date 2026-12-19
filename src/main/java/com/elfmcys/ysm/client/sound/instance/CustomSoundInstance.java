@@ -70,6 +70,14 @@ public class CustomSoundInstance extends MinecraftSoundInstance {
     }
 
     @Override
+    public void update() {
+        super.update();
+        if (super.isStopped()) {
+            provider.stop();
+        }
+    }
+
+    @Override
     public void setStopped() {
         provider.stop();
         super.setStopped();

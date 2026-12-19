@@ -10,12 +10,15 @@ import net.minecraftforge.fml.relauncher.Side;
 import paulscode.sound.SoundSystemConfig;
 import paulscode.sound.SoundSystemException;
 
-// FIXME：音频系统仍几乎无法工作，待修复
 @Mod.EventBusSubscriber(value = Side.CLIENT, modid = YesSteveModel.MOD_ID)
 public class AudioCodecSetupEvent {
     @SubscribeEvent
     public static void onSoundSetup(SoundSetupEvent event) {
-        if (!YesSteveModel.isAvailable()) {
+        ensureCodecRegistered();
+    }
+
+    public static void ensureCodecRegistered() {
+        if (SoundSystemConfig.getCodec(YsmAudioUrl.EXTENSION) != null) {
             return;
         }
         try {
